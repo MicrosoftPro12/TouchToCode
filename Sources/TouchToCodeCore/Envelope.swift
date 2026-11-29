@@ -3,7 +3,7 @@ import Foundation
 /// What a collector sends: `{"v":1,"kind":"report"|"status","agent":…,"origin":…,"ts":…,
 /// "session":…?, "harness":{…}, "payload":<raw tool JSON>}`.
 public struct Envelope {
-    public enum Kind: String { case report, status }
+    public enum Kind: String { case report, status, ask }
 
     public let version: Int
     public let kind: Kind
@@ -13,6 +13,8 @@ public struct Envelope {
     public let session: String?
     public let harness: [String: Any]
     public let payload: [String: Any]
+    /// The whole envelope object, for fields only some kinds use (e.g. an ask's `timeout`).
+    public let extra: [String: Any]
 
     public enum DecodeError: Error, Equatable {
         case notJSONObject
@@ -41,7 +43,7 @@ public struct Envelope {
         let payload = obj["payload"] as? [String: Any] ?? [:]
 
         return Envelope(version: version, kind: kind, agent: agent, origin: origin,
-                        timestamp: ts, session: session, harness: harness, payload: payload)
+                        timestamp: ts, session: session, harness: harness, payload: payload, extra: obj)
     }
 }
 

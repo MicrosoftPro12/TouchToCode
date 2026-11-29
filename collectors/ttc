@@ -5,6 +5,7 @@
 #
 #   ttc statusline                Claude Code status line command (reads JSON on stdin)
 #   ttc hook --agent claude|codex Claude Code / Codex hook command (reads hook JSON on stdin)
+#   ttc ask --agent claude|codex  PermissionRequest hook: asks on the Touch Bar, prints the answer
 #   ttc version
 #
 # Environment:
@@ -13,6 +14,7 @@
 #   TTC_ORIGIN   name for this machine or container (default: short hostname)
 #   TTC_TOKEN    shared token, if the app's config.json sets one
 #   TTC_CHAIN_STATUSLINE  your previous Claude status line command; its output is printed
+#   TTC_ASK_TIMEOUT       seconds to wait for a Touch Bar answer before the terminal asks (default 20)
 
 TTC_VERSION="0.1.0"
 TTC_URL=${TTC_URL:-http://127.0.0.1:47800}
@@ -73,6 +75,48 @@ send() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# PermissionRequest hook. Unlike the other commands this one waits: it holds the question
+# until it's answered on the Touch Bar or the timeout passes. With no answer (timeout, app not
+# running, "Terminal" tapped) it prints nothing, and the tool shows its own prompt as usual.
+# The ask includes the tool's input (the command or file being approved) so it can be shown.
+cmd_ask() {
+  agent="" timeout=${TTC_ASK_TIMEOUT:-20}
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent) agent=${2:-}; shift 2 ;;
+      --timeout) timeout=${2:-20}; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  case "$timeout" in ''|*[!0-9]*) timeout=20 ;; esac
+  input=$(cat)
+  # Very large inputs (e.g. a whole file being written) go straight to the terminal.
+  [ "${#input}" -gt 60000 ] && return 0
+  session=$(printf '%s' "$input" | field session_id)
+  case "$agent" in
+    claude) harness=$(claude_harness) ;;
+    codex) harness=$(codex_harness "$(printf '%s' "$input" | field transcript_path)") ;;
+    *) return 0 ;;
+  esac
+  body=$(envelope ask "$agent" "$session" "$harness" "$input" | sed "s/^{\"v\":1,/{\"v\":1,\"timeout\":$timeout,/")
+  if [ -n "${TTC_TOKEN:-}" ]; then
+    resp=$(printf '%s' "$body" | curl -s --max-time $((timeout + 3)) -H 'Content-Type: application/json' \
+      -H "X-TTC-Token: $TTC_TOKEN" --data-binary @- "$TTC_URL/v1/ask" 2>/dev/null)
+  else
+    resp=$(printf '%s' "$body" | curl -s --max-time $((timeout + 3)) -H 'Content-Type: application/json' \
+      --data-binary @- "$TTC_URL/v1/ask" 2>/dev/null)
+  fi
+  decision=$(printf '%s' "$resp" | field decision)
+  case "$decision" in
+    allow)
+      printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n' ;;
+    deny)
+      message=$(clean "$(printf '%s' "$resp" | field message)")
+      [ -n "$message" ] || message="Denied on the Touch Bar."
+      printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"%s"}}}\n' "$message" ;;
+  esac
+}
+
 cmd_statusline() {
   input=$(cat)
   send "$(envelope report claude "" "$(claude_harness)" "$input")"
@@ -119,7 +163,8 @@ cmd_hook() {
 case "${1:-}" in
   statusline) shift; cmd_statusline "$@" ;;
   hook) shift; cmd_hook "$@" ;;
+  ask) shift; cmd_ask "$@" ;;
   version) echo "ttc $TTC_VERSION" ;;
-  *) echo "usage: ttc statusline | ttc hook --agent claude|codex | ttc version" >&2 ;;
+  *) echo "usage: ttc statusline | ttc hook --agent claude|codex | ttc ask --agent claude|codex | ttc version" >&2 ;;
 esac
 exit 0

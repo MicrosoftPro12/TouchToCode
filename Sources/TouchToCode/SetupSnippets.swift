@@ -2,6 +2,12 @@ import Foundation
 
 /// Text for the "Copy … Setup" menu items. v0 has no installer: paste these yourself.
 enum SetupSnippets {
+    /// PermissionRequest → ask on the Touch Bar. The hook timeout (30 s) outlasts ttc's own wait
+    /// (20 s), so an unanswered ask always falls back to the normal prompt instead of failing.
+    static func askHook(_ ttc: String, agent: String) -> String {
+        #"    "PermissionRequest": [{"hooks": [{"type": "command", "command": "\#(ttc) ask --agent \#(agent)", "timeout": 30, "statusMessage": "Waiting for Touch Bar…"}]}]"#
+    }
+
     static func ttcPath() -> String {
         AppConfig.binDirectory.appendingPathComponent("ttc").path
     }
@@ -18,7 +24,7 @@ enum SetupSnippets {
           "statusLine": {"type": "command", "command": "\(ttc) statusline"},
           "hooks": {
         \([hook("SessionStart"), hook("UserPromptSubmit"), hook("PostToolUse"),
-           hook("Notification"), hook("Stop"), hook("SessionEnd")].joined(separator: ",\n"))
+           hook("Notification"), hook("Stop"), hook("SessionEnd"), askHook(ttc, agent: "claude")].joined(separator: ",\n"))
           }
         }
         // Environment for remote or Docker sessions: TTC_URL=\(config.url) TTC_ORIGIN=<name>
@@ -35,7 +41,7 @@ enum SetupSnippets {
         {
           "hooks": {
         \([hook("SessionStart"), hook("UserPromptSubmit"), hook("PostToolUse"),
-           hook("PermissionRequest"), hook("Stop"), hook("Interrupt"), hook("SessionEnd")].joined(separator: ",\n"))
+           hook("Stop"), hook("Interrupt"), hook("SessionEnd"), askHook(ttc, agent: "codex")].joined(separator: ",\n"))
           }
         }
         // Environment for remote or Docker sessions: TTC_URL=\(config.url) TTC_ORIGIN=<name>

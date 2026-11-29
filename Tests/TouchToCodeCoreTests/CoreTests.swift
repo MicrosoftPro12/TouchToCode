@@ -335,3 +335,63 @@ final class LevelRuleTests: XCTestCase {
         XCTAssertEqual(UsageDisplay.used.levelRule(for: .codex), .claude)
     }
 }
+
+final class AskTests: XCTestCase {
+    private func env(_ agent: String, _ payload: String, timeout: Int? = nil) throws -> Envelope {
+        let t = timeout.map { #""timeout":\#($0),"# } ?? ""
+        return try Envelope.decode(Data(#"{"v":1,\#(t)"kind":"ask","agent":"\#(agent)","origin":"mac","session":"s1","harness":{},"payload":\#(payload)}"#.utf8))
+    }
+
+    func testClaudeBash() throws {
+        let r = AskParser.request(from: try env("claude",
+            #"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push --force\n  origin main","description":"Push"}}"#,
+            timeout: 15))
+        XCTAssertEqual(r.kind, .tool)
+        XCTAssertEqual(r.summary, "git push --force origin main")   // whitespace flattened
+        XCTAssertEqual(r.timeout, 15)
+        XCTAssertEqual(r.sessionID, "s1")
+    }
+
+    func testClaudePlan() throws {
+        let r = AskParser.request(from: try env("claude",
+            #"{"tool_name":"ExitPlanMode","tool_input":{"plan":"\n# Add OAuth login\n\n1. Do a thing"}}"#))
+        XCTAssertEqual(r.kind, .plan)
+        XCTAssertEqual(r.summary, "Add OAuth login")
+        XCTAssertEqual(r.timeout, AskParser.defaultTimeout)
+    }
+
+    func testCodexArgvAndFiles() throws {
+        let r = AskParser.request(from: try env("codex", #"{"tool_name":"shell","tool_input":{"command":["rm","-rf","build"]}}"#))
+        XCTAssertEqual(r.summary, "rm -rf build")
+        XCTAssertEqual(AskParser.summary(tool: "Edit", input: ["file_path": "/a/b/App.swift"]), "Edit App.swift")
+        XCTAssertEqual(AskParser.summary(tool: "WebFetch", input: ["url": "https://x.dev"]), "WebFetch https://x.dev")
+        XCTAssertEqual(AskParser.summary(tool: "Mystery", input: nil), "Mystery")
+        let long = String(repeating: "a", count: 500)
+        XCTAssertEqual(AskParser.summary(tool: "Bash", input: ["command": long]).count, AskParser.maxSummary)
+    }
+
+    func testTimeoutIsClamped() throws {
+        XCTAssertEqual(AskParser.request(from: try env("claude", #"{"tool_name":"Bash"}"#, timeout: 1)).timeout, 3)
+        XCTAssertEqual(AskParser.request(from: try env("claude", #"{"tool_name":"Bash"}"#, timeout: 999)).timeout, 120)
+    }
+
+    func testResponses() {
+        XCTAssertEqual(AskDecision.allow.responseJSON(kind: .tool), #"{"decision":"allow"}"#)
+        XCTAssertTrue(AskDecision.deny.responseJSON(kind: .plan).contains("Keep planning"))
+        XCTAssertEqual(AskDecision.terminal.responseJSON(kind: .tool), #"{"decision":"ask"}"#)
+    }
+
+    func testAskMarksSessionNeedsInput() throws {
+        let u = Parser.update(from: try env("codex", #"{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"shell"}"#))
+        XCTAssertEqual(u.activity, .needsInput)
+    }
+}
+
+final class PulseTests: XCTestCase {
+    func testGrayWhiteGrayOverTwoSeconds() {
+        XCTAssertEqual(Shimmer.pulse(elapsed: 0), 0, accuracy: 1e-9)      // gray
+        XCTAssertEqual(Shimmer.pulse(elapsed: 1), 1, accuracy: 1e-9)      // white at the midpoint
+        XCTAssertEqual(Shimmer.pulse(elapsed: 2), 0, accuracy: 1e-9)      // back to gray
+        XCTAssertEqual(Shimmer.color(intensity: Shimmer.pulse(elapsed: 0)).r, 128)
+    }
+}

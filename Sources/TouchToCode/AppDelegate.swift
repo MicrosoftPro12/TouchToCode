@@ -20,6 +20,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let now = Date()
             DispatchQueue.main.async { self?.store.apply(env, now: now) }
         }
+        server.onAsk = { [weak self] data, id, respond in
+            guard let env = try? Envelope.decode(data), env.kind == .ask else {
+                respond(AskDecision.terminal.responseJSON(kind: .tool))
+                return
+            }
+            let request = AskParser.request(from: env, id: id)
+            DispatchQueue.main.async {
+                guard let self else { respond(AskDecision.terminal.responseJSON(kind: .tool)); return }
+                self.store.apply(env)              // marks the session as needing input
+                self.touchBar.receiveAsk(request, respond: respond)
+            }
+        }
+        server.onAskGone = { [weak self] id in
+            DispatchQueue.main.async { self?.touchBar.askGone(id: id) }
+        }
+        if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil {
+            server.debugAnswer = { [weak self] word in
+                DispatchQueue.main.sync { self?.touchBar.debugAnswer(word) ?? false }
+            }
+        }
         server.stateProvider = { [weak self] in
             DispatchQueue.main.sync { self.map { StateDump.json($0.store) } ?? Data("{}".utf8) }
         }

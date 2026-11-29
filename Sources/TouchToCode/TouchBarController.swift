@@ -10,6 +10,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     static let closeID = NSTouchBarItem.Identifier("dev.touchtocode.close")
     static let contentID = NSTouchBarItem.Identifier("dev.touchtocode.content")
     static let nextID = NSTouchBarItem.Identifier("dev.touchtocode.next")
+    static let denyID = NSTouchBarItem.Identifier("dev.touchtocode.ask.deny")
+    static let terminalID = NSTouchBarItem.Identifier("dev.touchtocode.ask.terminal")
+    static let allowID = NSTouchBarItem.Identifier("dev.touchtocode.ask.allow")
+    /// Ask buttons ignore taps this long after appearing: the bar pops up right above the
+    /// number row, so a keystroke-turned-tap shouldn't answer anything.
+    static let armDelay: TimeInterval = 0.7
 
     enum Mode: Equatable {
         case overview
@@ -59,6 +65,76 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     private let usageDisplay: UsageDisplay
 
+    // MARK: Permission asks
+
+    private struct PendingAsk {
+        let request: AskRequest
+        let respond: (String) -> Void
+    }
+    private var asks: [PendingAsk] = []
+    private var askArmed = false
+    private var presentedBeforeAsk = false
+    private lazy var denyButton = BarButton(Theme.attributed([("Deny", Theme.critical)])) { [weak self] in self?.answer(.deny) }
+    private lazy var terminalButton = BarButton(Theme.attributed([("Terminal", Theme.dim)])) { [weak self] in self?.answer(.terminal) }
+    private lazy var allowButton = BarButton(Theme.attributed([("Allow", Theme.working)])) { [weak self] in self?.answer(.allow) }
+
+    /// A permission prompt arrived from a hook. It's shown at once (queued behind any open one)
+    /// and handed back to the terminal if not answered within its timeout.
+    func receiveAsk(_ request: AskRequest, respond: @escaping (String) -> Void) {
+        asks.append(PendingAsk(request: request, respond: respond))
+        let id = request.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + request.timeout) { [weak self] in
+            self?.resolve(id: id, with: .terminal)
+        }
+        updateStrip()
+        if asks.count == 1 { showCurrentAsk() } else { rebuild() }
+    }
+
+    /// The hook gave up (its connection closed): drop the ask without answering.
+    func askGone(id: String) {
+        guard let i = asks.firstIndex(where: { $0.request.id == id }) else { return }
+        asks.remove(at: i)
+        i == 0 ? afterAsk() : rebuild()
+    }
+
+    /// Development helper: answer the current ask as if its button were tapped.
+    @discardableResult
+    func debugAnswer(_ word: String) -> Bool {
+        guard !asks.isEmpty, let d = AskDecision(rawValue: word) else { return false }
+        answer(d, ignoreArming: true)
+        return true
+    }
+
+    private func showCurrentAsk() {
+        if asks.count == 1 { presentedBeforeAsk = isPresented }
+        askArmed = false
+        let id = asks.first?.request.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.armDelay) { [weak self] in
+            guard let self, self.asks.first?.request.id == id else { return }
+            self.askArmed = true
+            self.rebuild()
+        }
+        if isPresented { rebuild() } else { present() }
+    }
+
+    private func answer(_ decision: AskDecision, ignoreArming: Bool = false) {
+        guard ignoreArming || askArmed, let current = asks.first else { return }
+        resolve(id: current.request.id, with: decision)
+    }
+
+    private func resolve(id: String, with decision: AskDecision) {
+        guard let i = asks.firstIndex(where: { $0.request.id == id }) else { return }
+        let ask = asks.remove(at: i)
+        ask.respond(decision.responseJSON(kind: ask.request.kind))
+        i == 0 ? afterAsk() : rebuild()
+    }
+
+    private func afterAsk() {
+        updateStrip()
+        if !asks.isEmpty { showCurrentAsk(); return }
+        if presentedBeforeAsk { rebuild() } else { close() }
+    }
+
     init(store: Store, usageDisplay: UsageDisplay = .agent) {
         self.store = store
         self.usageDisplay = usageDisplay
@@ -95,10 +171,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     /// Call whenever the store changes, and once a second for countdowns.
     func refresh() {
-        let strip = PageModel.controlStrip(store.orderedSources)
-        stripButton.attributedTitle = Self.stripTitle(strip, hasSources: !store.order.isEmpty,
-                                                      conv: usageDisplay.controlStripConvention,
-                                                      rule: usageDisplay.controlStripRule)
+        updateStrip()
         if case .page(let key) = mode, store.sources[key] == nil { mode = .overview }
         // Don't rebuild mid-crossfade: that would cut the title animation short.
         if let t = pageEnteredAt, Date().timeIntervalSince(t) < Self.titleFadeIn + Self.titleHold + Self.titleFadeOut + 0.1 {
@@ -107,20 +180,44 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         if isPresented { rebuild() }
     }
 
-    /// Values come in as used; `conv` decides whether they show as used or left. Colors follow usage.
-    static func stripTitle(_ s: ControlStripContent, hasSources: Bool, conv: UsageConvention = .used,
-                           rule: LevelRule = .claude) -> NSAttributedString {
-        guard hasSources else { return Theme.attributed([("TTC", Theme.dim)], font: Theme.smallFont) }
-        // Control Strip slots are narrow (~60 pt): "•58 ▮75" — state dot, context, highest limit.
-        var parts: [(String, NSColor)] = []
-        if s.anyNeedsInput { parts.append(("!", Theme.warning)) }
-        else if s.anyWorking { parts.append(("•", Theme.working)) }
-        parts.append((short(conv.shown(s.contextPercent)), Theme.color(rule.level(used: s.contextPercent))))
-        parts.append((" ▮" + short(conv.shown(s.highestLimit)), Theme.color(rule.level(used: s.highestLimit))))
-        return Theme.attributed(parts, font: Theme.smallFont)
+    // MARK: Control Strip item
+
+    /// The Control Strip item is just the starburst: gray when idle, amber when something needs
+    /// you, and while any session works its frames animate and it breathes gray → white → gray.
+    private enum StripState { case empty, idle, working, needsInput }
+    private var stripState: StripState = .empty
+    private var stripTimer: Timer?
+
+    private func updateStrip() {
+        let s = PageModel.controlStrip(store.orderedSources)
+        stripState = store.order.isEmpty ? .empty
+            : (s.anyNeedsInput || !asks.isEmpty) ? .needsInput
+            : s.anyWorking ? .working : .idle
+        renderStrip()
+        if stripState == .working, stripTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.renderStrip() }
+            RunLoop.main.add(t, forMode: .common)
+            stripTimer = t
+        } else if stripState != .working {
+            stripTimer?.invalidate()
+            stripTimer = nil
+        }
     }
 
-    private static func short(_ p: Double?) -> String { p.map { "\(Int($0.rounded()))" } ?? "–" }
+    private func renderStrip() {
+        let t = AppClock.elapsed
+        let glyph: String, color: NSColor
+        switch stripState {
+        case .empty: glyph = ClaudeIndicator.restingGlyph; color = NSColor(white: 0.35, alpha: 1)
+        case .idle: glyph = ClaudeIndicator.restingGlyph; color = ActivityLabel.rgb(Shimmer.base)
+        case .needsInput: glyph = ClaudeIndicator.restingGlyph; color = Theme.warning
+        case .working:
+            glyph = ClaudeIndicator.glyph(elapsed: t)
+            color = ActivityLabel.rgb(Shimmer.color(intensity: Shimmer.pulse(elapsed: t)))
+        }
+        stripButton.attributedTitle = Theme.attributed([(glyph, color)], font: Theme.stripFont)
+        stripButton.needsDisplay = true
+    }
 
     // MARK: Presenting
 
@@ -206,6 +303,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     // MARK: Building the bar
 
     private func rebuild() {
+        if let ask = asks.first {
+            buildAsk(ask.request)
+            return
+        }
         var onPage = false
         if case .page(let key) = mode, store.sources[key] != nil { onPage = true }
 
@@ -229,6 +330,43 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil {
             NSLog("TouchToCode: bar content width %.0f", content.fittingSize.width)
         }
+        updateFrameTimer()
+    }
+
+    /// "⚠ Claude · local  Run: git push --force  (+1)". Deny sits far left, Allow far right.
+    private func buildAsk(_ r: AskRequest) {
+        let items: [NSTouchBarItem.Identifier] = [Self.denyID, Self.contentID, .flexibleSpace, Self.terminalID, Self.allowID]
+        if bar.defaultItemIdentifiers != items { bar.defaultItemIdentifiers = items }
+        pan.isEnabled = false
+
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        activityLabels = []
+        overviewButtons = [:]
+        overviewKeys = []
+
+        let source = store.sources[r.key]
+        let page = source.map { PageModel.page($0) }
+        let badge = page?.badge.rawValue ?? (r.key.origin == "local" ? "💻" : "🌐")
+        let title = page?.title ?? "\(r.key.agent.displayName) · \(r.key.origin)"
+        let verb: String
+        switch (r.kind, r.toolName) {
+        case (.plan, _): verb = "Plan:"
+        case (_, "Bash"), (_, "shell"), (_, "exec_command"), (_, "local_shell"): verb = "Run:"
+        default: verb = ""
+        }
+        var parts: [(String, NSColor)] = [("⚠ ", Theme.warning), ("\(badge) \(title)  ", Theme.dim)]
+        if !verb.isEmpty { parts.append(("\(verb) ", Theme.dim)) }
+        parts.append((r.summary, Theme.text))
+        if asks.count > 1 { parts.append(("  (+\(asks.count - 1))", Theme.dim)) }
+        let label = NSTextField.barLabel()
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.attributedStringValue = Theme.attributed(parts)
+        content.addArrangedSubview(label)
+
+        let plan = r.kind == .plan
+        denyButton.attributedTitle = Theme.attributed([(plan ? "Keep planning" : "Deny", Theme.critical)])
+        allowButton.attributedTitle = Theme.attributed([(plan ? "Approve" : "Allow", Theme.working)])
+        for b in [denyButton, terminalButton, allowButton] { b.isEnabled = askArmed }
         updateFrameTimer()
     }
 
@@ -410,6 +548,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         case Self.closeID:
             let item = NSCustomTouchBarItem(identifier: id)
             item.view = BarButton.close { [weak self] in self?.closeTapped() }
+            return item
+        case Self.denyID, Self.terminalID, Self.allowID:
+            let item = NSCustomTouchBarItem(identifier: id)
+            item.view = id == Self.denyID ? denyButton : (id == Self.allowID ? allowButton : terminalButton)
             return item
         case Self.nextID:
             let item = NSCustomTouchBarItem(identifier: id)

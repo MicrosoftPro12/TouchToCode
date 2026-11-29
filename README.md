@@ -3,9 +3,9 @@
 Claude Code and Codex usage on the MacBook Pro Touch Bar: context %, and the 5-hour and weekly
 limits with reset countdowns, for every place the tools run (this Mac, Docker, SSH hosts).
 
-v0 status: the Touch Bar app, the HTTP listener and the `ttc` collector work. There's no installer
-yet: set things up by hand (below). The Claude starburst and verbs aren't in yet; Codex already
-gets its silver "Working" sweep.
+Status: the Touch Bar app, the HTTP listener, the `ttc` collector and permission asks work, tested
+with mock data in Xcode's Touch Bar simulator. There's no installer yet: set things up by hand
+(below).
 
 ## Build and run
 
@@ -15,8 +15,9 @@ make test       # unit tests
 make run        # build and open
 ```
 
-The app has no Dock icon. It adds a menu bar item and a Control Strip item (`◔58 ▮75`: latest
-context % · highest limit %). Tap the Control Strip item for the full bar:
+The app has no Dock icon. It adds a menu bar item and a Control Strip item: Claude's starburst
+`✻`, gray when idle, amber when a session needs you, and while any session works it animates and
+breathes gray → white → gray (Codex's 2-second rhythm). Tap it for the full bar:
 
 - **Overview:** one button per source. Tap one to open its page.
 - **Source page:** swipe or ◀ ▶ to move between pages. ✕ goes back to the Overview; ✕ on the
@@ -38,8 +39,7 @@ It also picks when values turn yellow or red:
 | Codex's own | — | below 20% left | Codex pages with `"agent"` |
 | Remaining | 20% left | 10% left | everything with `"remaining"` |
 
-The Control Strip item shows used (Claude's rule), except with `"remaining"`. Restart the app after
-changing it.
+Restart the app after changing it.
 
 No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
 
@@ -63,6 +63,23 @@ scripts/mock-feed.sh end     # end the mock sessions
 
 Docker or SSH: copy `collectors/ttc` into that environment and set `TTC_URL`
 (`http://host.docker.internal:47800`, or use `ssh -R 47800:127.0.0.1:47800`) and `TTC_ORIGIN`.
+
+## Permission asks
+
+When Claude Code or Codex asks for permission (a Bash command, a file edit, Claude's plan approval),
+the bar opens with the request:
+
+```
+[Deny]  ⚠ 💻 Claude · local  Run: git push --force origin main        [Terminal] [Allow]
+[Keep planning]  ⚠ 💻 Claude · local  Plan: Add OAuth login         [Terminal] [Approve]
+```
+
+- Buttons ignore taps for 0.7 s after appearing, so a keystroke near the bar can't answer.
+- **Terminal**, no tap within 20 s (`TTC_ASK_TIMEOUT`), or the app not running: the tool shows
+  its own prompt as usual. Several asks queue one at a time.
+- It uses the `PermissionRequest` hook in both tools (in the Copy Setup snippets), which runs
+  before their prompt. While it waits, the terminal shows "Waiting for Touch Bar…".
+- An ask carries the command or file path being approved, so the bar can show it. Nothing is kept.
 
 ## Claude verbs
 

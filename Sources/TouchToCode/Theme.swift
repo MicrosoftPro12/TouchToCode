@@ -6,6 +6,7 @@ enum Theme {
     static let boldFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
     static let monoFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .bold)
     static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    static let stripFont = NSFont.monospacedSystemFont(ofSize: 17, weight: .bold)
 
     static let text = NSColor.white
     static let dim = NSColor(white: 0.55, alpha: 1)

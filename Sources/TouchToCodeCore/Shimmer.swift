@@ -24,6 +24,11 @@ public enum Shimmer {
         }
     }
 
+    /// A whole-glyph pulse on the sweep's 2-second rhythm: 0 (gray) → 1 (white) → 0.
+    public static func pulse(elapsed: TimeInterval) -> Double {
+        0.5 * (1 - cos(2 * Double.pi * elapsed / sweepSeconds))
+    }
+
     /// RGB (0…255) for one intensity: `highlight * a + base * (1 - a)` with `a = 0.9 * t`.
     public static func color(intensity t: Double) -> (r: Double, g: Double, b: Double) {
         let a = 0.9 * min(max(t, 0), 1)

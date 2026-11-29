@@ -21,9 +21,9 @@ public enum Parser {
         var u: Update
         switch (env.agent, env.kind) {
         case (.claude, .report): u = claudeStatusLine(env.payload)
-        case (.claude, .status): u = hookEvent(env.payload, agent: .claude)
+        case (.claude, .status), (.claude, .ask): u = hookEvent(env.payload, agent: .claude)
         case (.codex, .report): u = codexTokenCount(env.payload)
-        case (.codex, .status): u = hookEvent(env.payload, agent: .codex)
+        case (.codex, .status), (.codex, .ask): u = hookEvent(env.payload, agent: .codex)
         }
         if let s = env.session { u.sessionID = s }
         u.harness = HarnessDetector.detect(agent: env.agent, fields: env.harness)
