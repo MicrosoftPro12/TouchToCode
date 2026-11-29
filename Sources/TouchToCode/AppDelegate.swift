@@ -1,0 +1,126 @@
+import AppKit
+import TouchToCodeCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let config = AppConfig.load()
+    private let store = Store()
+    private lazy var server = HTTPServer(config: config.serverConfig)
+    private lazy var touchBar = TouchBarController(store: store, usageDisplay: config.usageDisplay)
+    private var statusItem: NSStatusItem?
+    private var serverState: HTTPServer.State = .starting
+    private var tick: Timer?
+    private var ticks = 0
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        store.onChange = { [weak self] in self?.touchBar.refresh() }
+
+        server.onReport = { [weak self] data in
+            // Decode off the main thread; apply on main, where the store and UI live.
+            guard let env = try? Envelope.decode(data) else { return }
+            let now = Date()
+            DispatchQueue.main.async { self?.store.apply(env, now: now) }
+        }
+        server.stateProvider = { [weak self] in
+            DispatchQueue.main.sync { self.map { StateDump.json($0.store) } ?? Data("{}".utf8) }
+        }
+        server.onStateChange = { [weak self] state in
+            DispatchQueue.main.async {
+                self?.serverState = state
+                self?.rebuildMenu()
+            }
+        }
+        do {
+            try server.start()
+        } catch {
+            serverState = .failed(error.localizedDescription)
+        }
+
+        touchBar.install()
+        setUpStatusItem()
+
+        // Countdowns and staleness once a second; pruning every 30 s.
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.ticks += 1
+            if self.ticks % 30 == 0 { self.store.prune() }
+            self.touchBar.refresh()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        tick = t
+
+        // Development: `open build/TouchToCode.app --args --show [--page N]` opens the full bar.
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--show") {
+            let page = args.firstIndex(of: "--page").flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self else { return }
+                self.touchBar.present()
+                if let page { self.touchBar.showPage(index: page) }
+            }
+        }
+
+        if !PrivateTouchBar.isAvailable {
+            NSLog("TouchToCode: system-modal Touch Bar API not found; only the menu bar item will work.")
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        touchBar.uninstall()
+        server.stop()
+    }
+
+    // MARK: Menu bar item (v0: status, setup snippets, quit)
+
+    private func setUpStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "TouchToCode") {
+            image.isTemplate = true
+            item.button?.image = image
+        } else {
+            item.button?.title = "TTC"
+        }
+        statusItem = item
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        guard let statusItem else { return }
+        let menu = NSMenu()
+        let status: String
+        switch serverState {
+        case .starting: status = "Starting listener…"
+        case .ready(let port): status = "Listening on \(config.host):\(port)"
+        case .failed(let msg): status = "Listener failed: \(msg)"
+        }
+        menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
+        menu.addItem(.separator())
+        addItem(menu, "Show on Touch Bar", #selector(showBar))
+        addItem(menu, "Copy Claude Code Setup", #selector(copyClaudeSetup))
+        addItem(menu, "Copy Codex Setup", #selector(copyCodexSetup))
+        addItem(menu, "Open ~/.touchtocode", #selector(openFolder))
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit TouchToCode", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        statusItem.menu = menu
+    }
+
+    private func addItem(_ menu: NSMenu, _ title: String, _ action: Selector) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
+
+    @objc private func showBar() { touchBar.present() }
+
+    @objc private func openFolder() {
+        try? FileManager.default.createDirectory(at: AppConfig.directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(AppConfig.directory)
+    }
+
+    @objc private func copyClaudeSetup() { copy(SetupSnippets.claude(config: config)) }
+    @objc private func copyCodexSetup() { copy(SetupSnippets.codex(config: config)) }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}

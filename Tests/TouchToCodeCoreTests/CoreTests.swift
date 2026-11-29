@@ -1,0 +1,337 @@
+import XCTest
+@testable import TouchToCodeCore
+
+final class ParserTests: XCTestCase {
+    private func fixture(_ name: String) throws -> Data {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures/\(name)", withExtension: nil))
+        return try Data(contentsOf: url)
+    }
+
+    private func envelope(kind: String, agent: String, session: String = "",
+                          harness: String = "{}", payload: Data) -> Data {
+        var d = Data(#"{"v":1,"kind":"\#(kind)","agent":"\#(agent)","origin":"mac","ts":1,"session":"\#(session)","harness":\#(harness),"payload":"#.utf8)
+        d.append(payload)
+        d.append(Data("}".utf8))
+        return d
+    }
+
+    func testClaudeStatusLine() throws {
+        let env = try Envelope.decode(envelope(kind: "report", agent: "claude", payload: fixture("claude-statusline.json")))
+        let u = Parser.update(from: env)
+        XCTAssertEqual(u.sessionID, "sess-claude-1")
+        XCTAssertEqual(u.cwd, "/Users/me/my-proj")
+        XCTAssertEqual(u.model, "Opus 5.5")
+        XCTAssertEqual(u.contextPercent, 58)
+        XCTAssertEqual(u.contextWindow, 200_000)
+        XCTAssertEqual(u.fiveHour, LimitWindow(usedPercent: 22, resetsAt: Date(timeIntervalSince1970: 1_796_000_000)))
+        XCTAssertEqual(u.weekly?.usedPercent, 41)
+    }
+
+    func testCodexTokenCountMatchesCodexOwnPercent() throws {
+        let line = try fixture("codex-token-count.jsonl").split(separator: UInt8(ascii: "\n")).first.map { Data($0) }
+        let env = try Envelope.decode(envelope(kind: "report", agent: "codex", session: "x1", payload: XCTUnwrap(line)))
+        let u = Parser.update(from: env)
+        XCTAssertEqual(u.sessionID, "x1")
+        XCTAssertEqual(u.contextWindow, 258_400)
+        // 60,290 tokens of 258,400 with Codex's 12,000 baseline → Codex shows "80% left".
+        XCTAssertEqual(u.contextPercent, 20)
+        XCTAssertEqual(u.fiveHour?.usedPercent, 30)
+        XCTAssertEqual(u.weekly?.usedPercent, 75)
+        XCTAssertNotNil(u.weekly?.resetsAt)
+    }
+
+    func testCodexBaselineEdges() {
+        XCTAssertEqual(Parser.codexContextUsedPercent(tokens: 5_000, window: 258_400), 0)
+        XCTAssertEqual(Parser.codexContextUsedPercent(tokens: 258_400, window: 258_400), 100)
+        XCTAssertEqual(Parser.codexContextUsedPercent(tokens: 1, window: 10_000), 100)
+    }
+
+    func testHookEvents() throws {
+        func activity(_ agent: String, _ event: String) throws -> Update {
+            let payload = Data(#"{"hook_event_name":"\#(event)","session_id":"s","cwd":"/x"}"#.utf8)
+            return Parser.update(from: try Envelope.decode(envelope(kind: "status", agent: agent, payload: payload)))
+        }
+        XCTAssertEqual(try activity("claude", "UserPromptSubmit").activity, .working)
+        XCTAssertEqual(try activity("claude", "Notification").activity, .needsInput)
+        XCTAssertEqual(try activity("claude", "Stop").activity, .idle)
+        XCTAssertEqual(try activity("codex", "PermissionRequest").activity, .needsInput)
+        XCTAssertEqual(try activity("codex", "Interrupt").activity, .idle)
+        XCTAssertTrue(try activity("codex", "SessionEnd").endsSession)
+        XCTAssertNil(try activity("codex", "PreCompact").activity)
+    }
+
+    func testEnvelopeErrors() {
+        XCTAssertThrowsError(try Envelope.decode(Data("nope".utf8)))
+        XCTAssertThrowsError(try Envelope.decode(Data(#"{"v":2,"kind":"report","agent":"claude"}"#.utf8))) {
+            XCTAssertEqual($0 as? Envelope.DecodeError, .unsupportedVersion(2))
+        }
+        XCTAssertThrowsError(try Envelope.decode(Data(#"{"v":1,"kind":"report","agent":"gemini"}"#.utf8))) {
+            XCTAssertEqual($0 as? Envelope.DecodeError, .unknownAgent("gemini"))
+        }
+    }
+
+    func testHarnessDetection() {
+        XCTAssertEqual(HarnessDetector.detect(agent: .claude, fields: ["entrypoint": "cli", "term": "iTerm.app"]).label, "iTerm")
+        XCTAssertEqual(HarnessDetector.detect(agent: .claude, fields: ["entrypoint": "claude-desktop"]).id, "claude.desktop")
+        XCTAssertEqual(HarnessDetector.detect(agent: .claude, fields: ["entrypoint": "sdk-ts"]).id, "claude.sdk")
+        XCTAssertEqual(HarnessDetector.detect(agent: .claude, fields: ["entrypoint": "weird"]).label, "weird")
+        XCTAssertEqual(HarnessDetector.detect(agent: .codex, fields: ["originator": "Codex Desktop", "source": "vscode"]).id, "codex.desktop")
+        XCTAssertEqual(HarnessDetector.detect(agent: .codex, fields: ["originator": "codex_vscode"]).id, "codex.ide")
+        XCTAssertEqual(HarnessDetector.detect(agent: .codex, fields: ["source": "exec"]).id, "codex.exec")
+        let docker = HarnessDetector.detect(agent: .codex, fields: ["container": true, "ssh": "false"])
+        XCTAssertTrue(docker.inContainer)
+        XCTAssertFalse(docker.overSSH)
+    }
+}
+
+final class StoreTests: XCTestCase {
+    private let key = SourceKey(agent: .claude, origin: "mac")
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    private func update(_ session: String?, ctx: Double? = nil, five: Double? = nil,
+                        activity: Activity? = nil, ends: Bool = false) -> Update {
+        var u = Update()
+        u.sessionID = session
+        u.contextPercent = ctx
+        u.fiveHour = five.map { LimitWindow(usedPercent: $0, resetsAt: nil) }
+        u.activity = activity
+        u.endsSession = ends
+        return u
+    }
+
+    func testNewestLimitsWinAndSessionsTrack() {
+        let s = Store()
+        s.apply(update("a", ctx: 10, five: 20), key: key, now: t0)
+        s.apply(update("b", ctx: 50, five: 35), key: key, now: t0 + 5)
+        let src = s.sources[key]!
+        XCTAssertEqual(src.fiveHour?.usedPercent, 35)
+        XCTAssertEqual(src.sessions.count, 2)
+        XCTAssertEqual(src.currentSession?.id, "b")      // most recent
+        s.cycleSession(for: key)
+        XCTAssertEqual(s.sources[key]!.currentSession?.id, "a")
+    }
+
+    func testActivityAndSessionEnd() {
+        let s = Store()
+        s.apply(update("a", activity: .working), key: key, now: t0)
+        XCTAssertEqual(s.sources[key]!.sessions["a"]?.activity, .working)
+        s.apply(update("a", activity: .idle), key: key, now: t0 + 1)
+        XCTAssertEqual(s.sources[key]!.sessions["a"]?.activitySince, t0 + 1)
+        s.apply(update("a", ends: true), key: key, now: t0 + 2)
+        XCTAssertNil(s.sources[key]!.sessions["a"])
+        XCTAssertEqual(s.order, [key])                    // the page stays
+    }
+
+    func testPrune() {
+        let s = Store()
+        s.apply(update("a", ctx: 1), key: key, now: t0)
+        s.prune(now: t0 + 31 * 60)
+        XCTAssertTrue(s.sources[key]!.sessions.isEmpty)
+        s.prune(now: t0 + 25 * 3600)
+        XCTAssertNil(s.sources[key])
+        XCTAssertTrue(s.order.isEmpty)
+    }
+
+    func testResetWindowShowsZero() {
+        let w = LimitWindow(usedPercent: 80, resetsAt: t0)
+        XCTAssertEqual(w.effectivePercent(now: t0 - 1), 80)
+        XCTAssertEqual(w.effectivePercent(now: t0), 0)
+        XCTAssertTrue(w.hasReset(now: t0 + 1))
+    }
+
+    func testPageModel() {
+        let s = Store()
+        var u = update("a", ctx: 72, activity: .working)
+        u.cwd = "/Users/me/my-proj"
+        u.weekly = LimitWindow(usedPercent: 92, resetsAt: t0 + 3 * 86400 + 60)
+        s.apply(u, key: key, now: t0)
+        let page = PageModel.page(s.sources[key]!, now: t0, localNames: ["mac"])
+        XCTAssertEqual(page.badge, .local)
+        XCTAssertEqual(page.title, "Claude · local")
+        XCTAssertEqual(page.sessionName, "my-proj")
+        XCTAssertEqual(page.contextLevel, .warning)
+        XCTAssertEqual(page.weekly?.level, .critical)
+        XCTAssertEqual(page.weekly?.countdown, "3d")
+        let o = PageModel.overview(s.orderedSources, now: t0, localNames: ["other"])
+        XCTAssertEqual(o.first?.badge, .remote)
+        XCTAssertEqual(o.first?.shortLabel, "C·mac")
+        XCTAssertEqual(o.first?.level, .critical)
+    }
+}
+
+final class FormatAndShimmerTests: XCTestCase {
+    func testCountdown() {
+        let now = Date(timeIntervalSince1970: 0)
+        XCTAssertEqual(Format.countdown(until: now + 30, now: now), "1m")
+        XCTAssertEqual(Format.countdown(until: now + 45 * 60, now: now), "45m")
+        XCTAssertEqual(Format.countdown(until: now + 72 * 60, now: now), "1h12m")
+        XCTAssertEqual(Format.countdown(until: now + 2 * 3600, now: now), "2h")
+        XCTAssertEqual(Format.countdown(until: now + 50 * 3600, now: now), "2d")
+        XCTAssertNil(Format.countdown(until: now - 1, now: now))
+        XCTAssertEqual(Format.bar(58), "▰▰▰▱▱")
+        XCTAssertEqual(Format.percent(nil), "–")
+    }
+
+    func testShimmerBand() {
+        // "Working" = 7 chars, period = 27. At phase 0 the band is entirely before the text.
+        XCTAssertEqual(Shimmer.intensities(count: 7, elapsed: 0).max(), 0)
+        // Band centre on character 3 (index 3 + padding 10 = 13 → phase 13/27 of 2 s).
+        let t = 13.0 / 27.0 * 2.0 + 0.0001
+        let levels = Shimmer.intensities(count: 7, elapsed: t)
+        XCTAssertEqual(levels[3], 1, accuracy: 1e-9)
+        XCTAssertEqual(levels[2], levels[4], accuracy: 1e-9)   // symmetric
+        XCTAssertLessThan(levels[0], levels[2])
+        // Period is 2 s.
+        XCTAssertEqual(Shimmer.intensities(count: 7, elapsed: t + 2), levels)
+        // Peak colour is 90% of the way from gray to white.
+        XCTAssertEqual(Shimmer.color(intensity: 1).r, 255 * 0.9 + 128 * 0.1, accuracy: 1e-9)
+        XCTAssertEqual(Shimmer.color(intensity: 0).r, 128)
+    }
+}
+
+final class HTTPParseTests: XCTestCase {
+    func testParse() {
+        let raw = Data("POST /v1/report?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nX-TTC-Token: t\r\n\r\n{}".utf8)
+        guard case .request(let r) = HTTPServer.parse(raw, maxBody: 100) else { return XCTFail() }
+        XCTAssertEqual(r.method, "POST")
+        XCTAssertEqual(r.path, "/v1/report")
+        XCTAssertEqual(r.headers["x-ttc-token"], "t")
+        XCTAssertEqual(r.body, Data("{}".utf8))
+        guard case .incomplete = HTTPServer.parse(Data("POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n{}".utf8), maxBody: 100)
+        else { return XCTFail() }
+        guard case .tooLarge = HTTPServer.parse(Data("POST / HTTP/1.1\r\nContent-Length: 500\r\n\r\n".utf8), maxBody: 100)
+        else { return XCTFail() }
+    }
+}
+
+final class ClaudeIndicatorTests: XCTestCase {
+    func testStarburstFrames() {
+        XCTAssertEqual(ClaudeIndicator.frames.count, 12)
+        XCTAssertEqual(ClaudeIndicator.glyph(elapsed: 0), "·")
+        XCTAssertEqual(ClaudeIndicator.glyph(elapsed: 0.12 * 4 + 0.001), "✻")
+        XCTAssertEqual(ClaudeIndicator.glyph(elapsed: 0.12 * 6 + 0.001), "✽")   // repeated endpoint
+        XCTAssertEqual(ClaudeIndicator.glyph(elapsed: 0.12 * 12 + 0.001), "·")  // loops
+    }
+
+    func testSweepRunsRightToLeftWithThreeCharBand() {
+        let n = 9   // "Clauding…"
+        // Step 0 starts off-screen to the right.
+        XCTAssertFalse(ClaudeIndicator.highlighted(count: n, elapsed: 0).contains(true))
+        // Step 11: index = 9 + 10 - 11 = 8 → last character and its left neighbour.
+        let s11 = ClaudeIndicator.highlighted(count: n, elapsed: 11 * 0.2 + 0.01)
+        XCTAssertEqual(s11.indices.filter { s11[$0] }, [7, 8])
+        // Step 15: index 4 → characters 3, 4, 5.
+        let s15 = ClaudeIndicator.highlighted(count: n, elapsed: 15 * 0.2 + 0.01)
+        XCTAssertEqual(s15.indices.filter { s15[$0] }, [3, 4, 5])
+        // Full cycle = (9 + 20) × 200 ms = 5.8 s.
+        XCTAssertEqual(ClaudeIndicator.highlighted(count: n, elapsed: 15 * 0.2 + 0.01 + 5.8), s15)
+    }
+
+    func testVerbs() {
+        let bundled = ClaudeIndicator.bundledVerbs
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: nil), ["Clauding", "Working", "Cooking"])
+        let claudeAppend: [String: Any] = ["spinnerVerbs": ["mode": "append", "verbs": ["Zooming"]]]
+        let appReplace: [String: Any] = ["spinnerVerbs": ["mode": "replace", "verbs": ["Brewing"]]]
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: claudeAppend), bundled + ["Zooming"])
+        // Claude's setting wins over the app's.
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: claudeAppend, appConfig: appReplace), bundled + ["Zooming"])
+        // The app's setting applies only when Claude's isn't set (or is empty).
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: [:], appConfig: appReplace), ["Brewing"])
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: ["spinnerVerbs": ["mode": "replace", "verbs": []]],
+                                             appConfig: appReplace), ["Brewing"])
+        XCTAssertEqual(ClaudeIndicator.verbs(claudeSettings: nil, appConfig: [:]), bundled)
+        // Idle labels.
+        XCTAssertEqual(ClaudeIndicator.pastTense("Cooking"), "Cooked")
+        XCTAssertEqual(ClaudeIndicator.pastTense("Clauding"), "Clauded")
+        XCTAssertEqual(ClaudeIndicator.pastTense("Working"), "Worked")
+        XCTAssertEqual(ClaudeIndicator.pastTense("Brew"), "Brew")
+        let since = Date(timeIntervalSince1970: 1_000)
+        let a = ClaudeIndicator.verb(for: "s1", since: since, from: ClaudeIndicator.bundledVerbs)
+        XCTAssertEqual(a, ClaudeIndicator.verb(for: "s1", since: since, from: ClaudeIndicator.bundledVerbs))  // stable
+        XCTAssertTrue(ClaudeIndicator.bundledVerbs.contains(a))
+        let picks = Set((0..<40).map { ClaudeIndicator.verb(for: "s\($0)", since: since, from: ClaudeIndicator.bundledVerbs) })
+        XCTAssertEqual(picks.count, 3)   // all three verbs get used
+    }
+
+    func testWorkingStretchSurvivesAskingButNotIdle() {
+        let s = Store(), key = SourceKey(agent: .claude, origin: "mac"), t0 = Date(timeIntervalSince1970: 5_000)
+        func set(_ a: Activity, _ t: Date) { var u = Update(); u.sessionID = "a"; u.activity = a; s.apply(u, key: key, now: t) }
+        set(.idle, t0)
+        XCTAssertNil(s.sources[key]!.sessions["a"]?.workingSince)
+        set(.working, t0 + 1)
+        set(.needsInput, t0 + 2)
+        set(.working, t0 + 3)
+        XCTAssertEqual(s.sources[key]!.sessions["a"]?.workingSince, t0 + 1)   // same stretch, same verb
+        set(.idle, t0 + 4)
+        XCTAssertEqual(s.sources[key]!.sessions["a"]?.workingSince, t0 + 1)   // idle keeps it for "Cooked"
+        set(.working, t0 + 5)
+        XCTAssertEqual(s.sources[key]!.sessions["a"]?.workingSince, t0 + 5)   // new stretch
+    }
+}
+
+final class UsageConventionTests: XCTestCase {
+    func testEachToolUsesItsOwnConvention() {
+        XCTAssertEqual(UsageConvention.of(.claude), .used)
+        XCTAssertEqual(UsageConvention.of(.codex), .left)
+        XCTAssertEqual(UsageConvention.used.shown(58), 58)
+        XCTAssertEqual(UsageConvention.left.shown(20), 80)     // Codex: "80% left"
+        XCTAssertEqual(UsageConvention.left.shown(104), 0)
+        XCTAssertNil(UsageConvention.left.shown(nil))
+    }
+}
+
+final class UsageDisplayTests: XCTestCase {
+    func testSettingValues() {
+        XCTAssertEqual(UsageDisplay(setting: nil), .agent)
+        XCTAssertEqual(UsageDisplay(setting: "Remaining"), .remaining)
+        XCTAssertEqual(UsageDisplay(setting: "used"), .used)
+        XCTAssertEqual(UsageDisplay(setting: "nonsense"), .agent)
+        XCTAssertEqual(UsageDisplay(setting: 3), .agent)
+    }
+
+    func testConventions() {
+        XCTAssertEqual(UsageDisplay.agent.convention(for: .claude), .used)
+        XCTAssertEqual(UsageDisplay.agent.convention(for: .codex), .left)
+        XCTAssertEqual(UsageDisplay.remaining.convention(for: .claude), .left)
+        XCTAssertEqual(UsageDisplay.used.convention(for: .codex), .used)
+        XCTAssertEqual(UsageDisplay.agent.controlStripConvention, .used)
+        XCTAssertEqual(UsageDisplay.remaining.controlStripConvention, .left)
+    }
+
+    func testRedMeansNearlyOutEitherWay() {
+        // 92% used is red; shown as remaining it's 8% left, and the level (color) is still red.
+        let used = 92.0
+        XCTAssertEqual(UsageConvention.left.shown(used), 8)
+        XCTAssertEqual(Level.of(used), .critical)
+        // 20% used: 80% left, normal color.
+        XCTAssertEqual(Level.of(20), .normal)
+    }
+}
+
+final class LevelRuleTests: XCTestCase {
+    func testClaudeRule() {
+        XCTAssertEqual(LevelRule.claude.level(used: 69), .normal)
+        XCTAssertEqual(LevelRule.claude.level(used: 70), .warning)
+        XCTAssertEqual(LevelRule.claude.level(used: 90), .critical)
+    }
+
+    func testCodexRuleHasNoYellow() {
+        XCTAssertEqual(LevelRule.codex.level(used: 80), .normal)     // 20% left
+        XCTAssertEqual(LevelRule.codex.level(used: 81), .critical)   // 19% left
+        XCTAssertEqual(LevelRule.codex.level(used: 75), .normal)
+    }
+
+    func testRemainingRule() {
+        XCTAssertEqual(LevelRule.remaining.level(used: 79), .normal)   // 21% left
+        XCTAssertEqual(LevelRule.remaining.level(used: 80), .warning)  // 20% left
+        XCTAssertEqual(LevelRule.remaining.level(used: 90), .critical) // 10% left
+        XCTAssertEqual(LevelRule.remaining.level(used: nil), .normal)
+    }
+
+    func testSettingPicksRule() {
+        XCTAssertEqual(UsageDisplay.agent.levelRule(for: .claude), .claude)
+        XCTAssertEqual(UsageDisplay.agent.levelRule(for: .codex), .codex)
+        XCTAssertEqual(UsageDisplay.remaining.levelRule(for: .claude), .remaining)
+        XCTAssertEqual(UsageDisplay.used.levelRule(for: .codex), .claude)
+    }
+}

@@ -1,0 +1,9 @@
+TouchToCode
+
+The "Working" sweep effect (Sources/TouchToCodeCore/Shimmer.swift) re-implements, in Swift,
+the shimmer from OpenAI Codex CLI (https://github.com/openai/codex,
+codex-rs/tui/src/shimmer.rs), licensed under the Apache License, Version 2.0.
+No Codex source code is included.
+
+The Codex context percentage (Sources/TouchToCodeCore/Parsers.swift) follows Codex's
+`percent_of_context_window_remaining` (codex-rs/protocol), including its 12,000-token baseline.

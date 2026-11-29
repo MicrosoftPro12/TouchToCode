@@ -1,0 +1,83 @@
+# TouchToCode (v0)
+
+Claude Code and Codex usage on the MacBook Pro Touch Bar: context %, and the 5-hour and weekly
+limits with reset countdowns, for every place the tools run (this Mac, Docker, SSH hosts).
+
+v0 status: the Touch Bar app, the HTTP listener and the `ttc` collector work. There's no installer
+yet: set things up by hand (below). The Claude starburst and verbs aren't in yet; Codex already
+gets its silver "Working" sweep.
+
+## Build and run
+
+```sh
+make            # universal (arm64 + x86_64) build/TouchToCode.app
+make test       # unit tests
+make run        # build and open
+```
+
+The app has no Dock icon. It adds a menu bar item and a Control Strip item (`◔58 ▮75`: latest
+context % · highest limit %). Tap the Control Strip item for the full bar:
+
+- **Overview:** one button per source. Tap one to open its page.
+- **Source page:** swipe or ◀ ▶ to move between pages. ✕ goes back to the Overview; ✕ on the
+  Overview closes the bar.
+
+How numbers are shown is set by `usageDisplay` in `~/.touchtocode/config.json`:
+
+| Value | Shows |
+|---|---|
+| `"agent"` (default) | each tool's own way: Claude pages **used**, Codex pages **left** (`80% left`) |
+| `"remaining"` | everything as what's left |
+| `"used"` | everything as what's used |
+
+It also picks when values turn yellow or red:
+
+| Rule | Yellow | Red | Used by |
+|---|---|---|---|
+| Claude's own | 70% used | 90% used | Claude pages with `"agent"`; everything with `"used"` |
+| Codex's own | — | below 20% left | Codex pages with `"agent"` |
+| Remaining | 20% left | 10% left | everything with `"remaining"` |
+
+The Control Strip item shows used (Claude's rule), except with `"remaining"`. Restart the app after
+changing it.
+
+No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
+
+## Try it without Claude Code or Codex
+
+```sh
+scripts/mock-feed.sh demo    # 4 fake sources
+scripts/mock-feed.sh grow    # Claude context climbs into amber and red
+scripts/mock-feed.sh idle    # stop the animations
+scripts/mock-feed.sh state   # what the app would show, as JSON
+scripts/mock-feed.sh end     # end the mock sessions
+```
+
+## Connect Claude Code and Codex
+
+1. `make collectors` installs `~/.touchtocode/bin/ttc`.
+2. Menu bar item ▸ **Copy Claude Code Setup**, and merge it into `~/.claude/settings.json`.
+   If you already have a `statusLine`, keep it by setting `TTC_CHAIN_STATUSLINE` to its command.
+3. Menu bar item ▸ **Copy Codex Setup**, and put it in `~/.codex/hooks.json`. Approve the new
+   hooks once in Codex.
+
+Docker or SSH: copy `collectors/ttc` into that environment and set `TTC_URL`
+(`http://host.docker.internal:47800`, or use `ssh -R 47800:127.0.0.1:47800`) and `TTC_ORIGIN`.
+
+## Claude verbs
+
+Claude pages show a verb while working (`✻ Clauding…`), `✻ Asking…` when Claude needs you, and
+the verb in past tense when idle (`✻ Clauded`). The verbs come from, in order:
+
+1. Claude Code's own `spinnerVerbs` in `~/.claude/settings.json`, if set.
+2. Otherwise TouchToCode's `spinnerVerbs` in `~/.touchtocode/config.json`:
+   `{"spinnerVerbs": {"mode": "append", "verbs": ["Brewing"]}}` (`replace` uses only yours).
+3. Otherwise the bundled verbs: Clauding, Working, Cooking.
+
+Read at launch; restart the app after changing them.
+
+## Privacy
+
+The collector sends only allow-listed fields: harness names, hook event names, session id, cwd,
+model, and the tools' own usage JSON. It never sends prompts, tool output, or environment
+variables such as account emails or tokens. The app listens on `127.0.0.1` only by default.

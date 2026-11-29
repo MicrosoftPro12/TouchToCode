@@ -1,0 +1,125 @@
+#!/bin/sh
+# TouchToCode collector. One POSIX sh file: copy it anywhere (Mac, Docker, SSH host).
+# Needs only sh, sed, grep, tr and curl. Never parses JSON beyond a few string fields,
+# never blocks the tool for long, and always exits 0.
+#
+#   ttc statusline                Claude Code status line command (reads JSON on stdin)
+#   ttc hook --agent claude|codex Claude Code / Codex hook command (reads hook JSON on stdin)
+#   ttc version
+#
+# Environment:
+#   TTC_URL      where the app listens (default http://127.0.0.1:47800;
+#                Docker: http://host.docker.internal:47800; SSH: use ssh -R 47800:127.0.0.1:47800)
+#   TTC_ORIGIN   name for this machine or container (default: short hostname)
+#   TTC_TOKEN    shared token, if the app's config.json sets one
+#   TTC_CHAIN_STATUSLINE  your previous Claude status line command; its output is printed
+
+TTC_VERSION="0.1.0"
+TTC_URL=${TTC_URL:-http://127.0.0.1:47800}
+
+# Keep only safe characters, so values can go into JSON without escaping.
+clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._:@/+ -' | cut -c1-120; }
+
+origin() {
+  if [ -n "${TTC_ORIGIN:-}" ]; then clean "$TTC_ORIGIN"; return; fi
+  clean "$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)"
+}
+
+in_container() { [ -f /.dockerenv ] || [ -f /run/.containerenv ] && echo true || echo false; }
+over_ssh() { [ -n "${SSH_CONNECTION:-}" ] && echo true || echo false; }
+
+# First value of a JSON string field on a single line: field NAME < text
+field() { tr -d '\n' | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n 1 | sed 's/.*:[[:space:]]*"\(.*\)"$/\1/'; }
+
+# Allow-listed harness fields only. Never the whole environment: it holds account details.
+claude_harness() {
+  printf '{"entrypoint":"%s","term":"%s","host_app":"%s","host_app_version":"%s","container":%s,"ssh":%s}' \
+    "$(clean "${CLAUDE_CODE_ENTRYPOINT:-}")" "$(clean "${TERM_PROGRAM:-}")" \
+    "$(clean "${__CFBundleIdentifier:-}")" "$(clean "${CLAUDE_CODE_DESKTOP_APP_VERSION:-}")" \
+    "$(in_container)" "$(over_ssh)"
+}
+
+codex_harness() { # $1 = transcript path (may be empty)
+  originator="" source=""
+  if [ -n "$1" ] && [ -r "$1" ]; then
+    meta=$(head -n 1 "$1" 2>/dev/null)
+    originator=$(printf '%s' "$meta" | field originator)
+    source=$(printf '%s' "$meta" | field source)
+  fi
+  printf '{"originator":"%s","source":"%s","term":"%s","container":%s,"ssh":%s}' \
+    "$(clean "$originator")" "$(clean "$source")" "$(clean "${TERM_PROGRAM:-}")" \
+    "$(in_container)" "$(over_ssh)"
+}
+
+# envelope KIND AGENT SESSION HARNESS_JSON PAYLOAD_JSON
+envelope() {
+  payload=$5
+  [ -n "$payload" ] || payload='{}'
+  printf '{"v":1,"kind":"%s","agent":"%s","origin":"%s","ts":%s,"collector":"%s","session":"%s","harness":%s,"payload":%s}' \
+    "$1" "$2" "$(origin)" "$(date +%s)" "$TTC_VERSION" "$(clean "$3")" "$4" "$payload"
+}
+
+# Sends one envelope in the background; returns immediately. Failures are ignored.
+send() {
+  body=$1
+  (
+    if [ -n "${TTC_TOKEN:-}" ]; then
+      printf '%s' "$body" | curl -s -o /dev/null --max-time 0.5 -H 'Content-Type: application/json' \
+        -H "X-TTC-Token: $TTC_TOKEN" --data-binary @- "$TTC_URL/v1/report"
+    else
+      printf '%s' "$body" | curl -s -o /dev/null --max-time 0.5 -H 'Content-Type: application/json' \
+        --data-binary @- "$TTC_URL/v1/report"
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+cmd_statusline() {
+  input=$(cat)
+  send "$(envelope report claude "" "$(claude_harness)" "$input")"
+  if [ -n "${TTC_CHAIN_STATUSLINE:-}" ]; then
+    printf '%s' "$input" | sh -c "$TTC_CHAIN_STATUSLINE"
+  fi
+}
+
+cmd_hook() {
+  agent=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent) agent=${2:-}; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  input=$(cat)
+  session=$(printf '%s' "$input" | field session_id)
+  event=$(printf '%s' "$input" | field hook_event_name)
+  # Hook input also carries prompts and tool output. Send only what the app uses.
+  status=$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","model":"%s"}' \
+    "$(clean "$event")" "$(clean "$session")" \
+    "$(clean "$(printf '%s' "$input" | field cwd)")" "$(clean "$(printf '%s' "$input" | field model)")")
+
+  case "$agent" in
+    claude)
+      send "$(envelope status claude "$session" "$(claude_harness)" "$status")"
+      ;;
+    codex)
+      transcript=$(printf '%s' "$input" | field transcript_path)
+      harness=$(codex_harness "$transcript")
+      send "$(envelope status codex "$session" "$harness" "$status")"
+      # Usage: after each turn, forward the newest token_count line from this session's log.
+      if [ "$event" = "Stop" ] || [ "$event" = "SessionStart" ]; then
+        if [ -n "$transcript" ] && [ -r "$transcript" ]; then
+          line=$(tail -n 400 "$transcript" 2>/dev/null | grep '"type":"token_count"' | tail -n 1)
+          [ -n "$line" ] && send "$(envelope report codex "$session" "$harness" "$line")"
+        fi
+      fi
+      ;;
+  esac
+}
+
+case "${1:-}" in
+  statusline) shift; cmd_statusline "$@" ;;
+  hook) shift; cmd_hook "$@" ;;
+  version) echo "ttc $TTC_VERSION" ;;
+  *) echo "usage: ttc statusline | ttc hook --agent claude|codex | ttc version" >&2 ;;
+esac
+exit 0

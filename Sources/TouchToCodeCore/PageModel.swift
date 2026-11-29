@@ -1,0 +1,250 @@
+import Foundation
+
+/// Presenter-agnostic content of the Touch Bar: the Touch Bar code only renders this,
+/// so a later desktop panel or Live Activity can reuse it.
+public enum Level: Sendable {
+    case normal, warning, critical
+
+    public static func of(_ percent: Double?) -> Level {
+        guard let p = percent else { return .normal }
+        if p >= 90 { return .critical }
+        if p >= 70 { return .warning }
+        return .normal
+    }
+}
+
+public enum OriginBadge: String, Sendable {
+    case local = "💻", docker = "🐳", remote = "🌐"
+}
+
+public struct WindowDisplay: Sendable {
+    public let percent: Double
+    public let level: Level
+    public let countdown: String?   // "1h12m", "3d", or nil when unknown
+    public let hasReset: Bool
+}
+
+public struct PageContent: Sendable {
+    public let key: SourceKey
+    public let badge: OriginBadge
+    public let title: String            // "Claude · local"
+    public let harnessLabel: String?    // "Terminal", "Desktop"…
+    public let sessionName: String?     // project folder
+    public let sessionCount: Int
+    public let contextPercent: Double?
+    public let contextLevel: Level
+    public let fiveHour: WindowDisplay?
+    public let weekly: WindowDisplay?
+    public let activity: Activity
+    public let workingSince: Date?      // start of the latest working stretch (keeps the verb stable)
+    public let sessionID: String?
+    public let staleFor: TimeInterval?  // set when the data is older than the stale threshold
+}
+
+public struct OverviewEntry: Sendable {
+    public let key: SourceKey
+    public let badge: OriginBadge
+    public let shortLabel: String       // "C", "X", "X·devbox"
+    public let contextPercent: Double?
+    public let highestLimit: Double?
+    public let level: Level             // worst of context and limits
+    public let activity: Activity
+}
+
+public struct ControlStripContent: Sendable {
+    public let contextPercent: Double?
+    public let highestLimit: Double?
+    public let level: Level
+    public let anyWorking: Bool
+    public let anyNeedsInput: Bool
+}
+
+public enum PageModel {
+    public static var staleAfter: TimeInterval = 15 * 60
+
+    public static func localHostNames() -> Set<String> {
+        var names: Set<String> = ["local", "localhost"]
+        let host = ProcessInfo.processInfo.hostName.lowercased()
+        names.insert(host)
+        if let short = host.split(separator: ".").first { names.insert(String(short)) }
+        return names
+    }
+
+    public static func badge(for source: SourceState, localNames: Set<String>) -> OriginBadge {
+        if let h = source.currentSession?.harness {
+            if h.inContainer { return .docker }
+            if h.overSSH { return .remote }
+        }
+        return localNames.contains(source.key.origin.lowercased()) ? .local : .remote
+    }
+
+    public static func page(_ source: SourceState, now: Date = Date(),
+                            localNames: Set<String> = localHostNames()) -> PageContent {
+        let badge = badge(for: source, localNames: localNames)
+        let originText = badge == .local ? "local" : source.key.origin
+        let session = source.currentSession
+        let age = now.timeIntervalSince(source.lastSeen)
+        return PageContent(
+            key: source.key,
+            badge: badge,
+            title: "\(source.key.agent.displayName) · \(originText)",
+            harnessLabel: session?.harness?.label,
+            sessionName: session?.shortName,
+            sessionCount: source.sessions.count,
+            contextPercent: session?.contextPercent,
+            contextLevel: Level.of(session?.contextPercent),
+            fiveHour: source.fiveHour.map { display($0, now: now) },
+            weekly: source.weekly.map { display($0, now: now) },
+            activity: session?.activity ?? .idle,
+            workingSince: session?.workingSince,
+            sessionID: session?.id,
+            staleFor: age >= staleAfter ? age : nil
+        )
+    }
+
+    public static func overview(_ sources: [SourceState], now: Date = Date(),
+                                localNames: Set<String> = localHostNames()) -> [OverviewEntry] {
+        sources.map { s in
+            let badge = badge(for: s, localNames: localNames)
+            let letter = s.key.agent == .claude ? "C" : "X"
+            let label = badge == .local ? letter : "\(letter)·\(s.key.origin)"
+            let ctx = s.currentSession?.contextPercent
+            let lim = highestLimit(s, now: now)
+            return OverviewEntry(key: s.key, badge: badge, shortLabel: label,
+                                 contextPercent: ctx, highestLimit: lim,
+                                 level: worst(Level.of(ctx), Level.of(lim)),
+                                 activity: s.currentSession?.activity ?? .idle)
+        }
+    }
+
+    public static func controlStrip(_ sources: [SourceState], now: Date = Date()) -> ControlStripContent {
+        let sessions = sources.flatMap { $0.sessions.values }
+        let latest = sessions.max { $0.lastSeen < $1.lastSeen }
+        let highest = sources.compactMap { highestLimit($0, now: now) }.max()
+        return ControlStripContent(
+            contextPercent: latest?.contextPercent,
+            highestLimit: highest,
+            level: worst(Level.of(latest?.contextPercent), Level.of(highest)),
+            anyWorking: sessions.contains { $0.activity == .working },
+            anyNeedsInput: sessions.contains { $0.activity == .needsInput }
+        )
+    }
+
+    static func highestLimit(_ s: SourceState, now: Date) -> Double? {
+        [s.fiveHour, s.weekly].compactMap { $0?.effectivePercent(now: now) }.max()
+    }
+
+    static func display(_ w: LimitWindow, now: Date) -> WindowDisplay {
+        let pct = w.effectivePercent(now: now)
+        return WindowDisplay(percent: pct, level: Level.of(pct),
+                             countdown: w.resetsAt.flatMap { Format.countdown(until: $0, now: now) },
+                             hasReset: w.hasReset(now: now))
+    }
+
+    static func worst(_ a: Level, _ b: Level) -> Level {
+        func rank(_ l: Level) -> Int { l == .critical ? 2 : (l == .warning ? 1 : 0) }
+        return rank(a) >= rank(b) ? a : b
+    }
+}
+
+public enum Format {
+    /// "45m", "1h12m", "3d" (days only once more than 24h remain). nil if already passed.
+    public static func countdown(until date: Date, now: Date) -> String? {
+        let secs = Int(date.timeIntervalSince(now))
+        guard secs > 0 else { return nil }
+        let mins = secs / 60, hours = mins / 60, days = hours / 24
+        if days >= 1 { return "\(days)d" }
+        if hours >= 1 { return mins % 60 == 0 ? "\(hours)h" : "\(hours)h\(mins % 60)m" }
+        return "\(max(mins, 1))m"
+    }
+
+    public static func percent(_ p: Double?) -> String {
+        guard let p else { return "–" }
+        return "\(Int(p.rounded()))%"
+    }
+
+    /// Five-cell bar like "▰▰▰▱▱".
+    public static func bar(_ p: Double?, cells: Int = 5) -> String {
+        guard let p else { return String(repeating: "▱", count: cells) }
+        let filled = min(cells, max(0, Int((p / 100 * Double(cells)).rounded())))
+        return String(repeating: "▰", count: filled) + String(repeating: "▱", count: cells - filled)
+    }
+
+    public static func age(_ secs: TimeInterval) -> String {
+        let m = Int(secs / 60)
+        if m < 60 { return "\(m)m ago" }
+        if m < 60 * 24 { return "\(m / 60)h ago" }
+        return "\(m / 60 / 24)d ago"
+    }
+}
+
+/// How each tool states its own numbers, so a page matches what its terminal shows:
+/// Claude Code shows how much is used, Codex shows how much is left.
+/// Colors always follow usage, so amber and red mean the same thing on every page.
+public enum UsageConvention: Sendable {
+    case used, left
+
+    public static func of(_ agent: Agent) -> UsageConvention { agent == .codex ? .left : .used }
+
+    /// The number to display, from a used percentage.
+    public func shown(_ usedPercent: Double?) -> Double? {
+        guard let p = usedPercent else { return nil }
+        return self == .left ? max(0, 100 - p) : p
+    }
+}
+
+/// The `usageDisplay` setting in ~/.touchtocode/config.json.
+///   "agent"     — each tool's own way (default): Claude used, Codex left
+///   "remaining" — everything as what's left
+///   "used"      — everything as what's used
+/// Colors don't change with it: red is always "nearly out" (low remaining = high used).
+public enum UsageDisplay: String, Sendable {
+    case agent, remaining, used
+
+    public init(setting: Any?) {
+        self = (setting as? String).flatMap { UsageDisplay(rawValue: $0.lowercased()) } ?? .agent
+    }
+
+    public func convention(for agent: Agent) -> UsageConvention {
+        switch self {
+        case .agent: return .of(agent)
+        case .remaining: return .left
+        case .used: return .used
+        }
+    }
+
+    /// The Control Strip mixes sources, so "agent" shows used there.
+    public var controlStripConvention: UsageConvention { self == .remaining ? .left : .used }
+}
+
+/// When a value turns yellow (warning) or red (critical). Always judged from the used percentage.
+///   claude    — Claude Code's own: yellow from 70% used, red from 90% used
+///   codex     — Codex's own: no yellow, red below 20% left
+///   remaining — yellow at 20% left or less, red at 10% left or less
+public enum LevelRule: Sendable {
+    case claude, codex, remaining
+
+    public func level(used: Double?) -> Level {
+        guard let u = used else { return .normal }
+        let left = 100 - u
+        switch self {
+        case .claude: return u >= 90 ? .critical : (u >= 70 ? .warning : .normal)
+        case .codex: return left < 20 ? .critical : .normal
+        case .remaining: return left <= 10 ? .critical : (left <= 20 ? .warning : .normal)
+        }
+    }
+}
+
+extension UsageDisplay {
+    /// "agent": each tool's own rule. "remaining": the remaining rule. "used": Claude's rule.
+    public func levelRule(for agent: Agent) -> LevelRule {
+        switch self {
+        case .agent: return agent == .codex ? .codex : .claude
+        case .remaining: return .remaining
+        case .used: return .claude
+        }
+    }
+
+    /// The Control Strip mixes sources; it uses the rule that matches how it shows numbers.
+    public var controlStripRule: LevelRule { self == .remaining ? .remaining : .claude }
+}
