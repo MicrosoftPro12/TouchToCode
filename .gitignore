@@ -1,0 +1,12 @@
+.DS_Store
+/build/
+/.build/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+
+# Local-only helper scripts
+/tools/
+
+# Local-only design notes
+/dev-docs/
