@@ -29,6 +29,8 @@ final class SettingsModel: ObservableObject {
     @Published var permissionSwitch: Bool { didSet { save(["permissionSwitch": permissionSwitch]) } }
     @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
     @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
+    @Published var desktopOpacity: Double { didSet { save(["desktopOpacity": desktopOpacity]) } }
+    @Published var desktopShortcut: HotKey.Preset { didSet { save(["desktopShortcut": desktopShortcut.rawValue]) } }
     @Published var verbsReplace: Bool
     @Published var verbsText: String
     @Published var port: String
@@ -114,6 +116,8 @@ final class SettingsModel: ObservableObject {
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
         usageDisplay = c.usageDisplay
         language = c.language
+        desktopOpacity = c.desktopOpacity
+        desktopShortcut = c.desktopShortcut
         permissionSwitch = c.permissionSwitch
         switch c.claudeCacheMinutes {
         case 60: cacheChoice = .account
@@ -218,10 +222,10 @@ enum TtcInstaller {
 /// One Settings pane. The window shows them as toolbar tabs and fits itself to each one.
 struct SettingsView: View {
     enum Pane: Int, CaseIterable {
-        case general, permissions, hooks, connection
-        var title: String { ["General", "Permissions", "Hooks", "Connection"][rawValue] }
+        case general, desktop, permissions, hooks, connection
+        var title: String { ["General", "Desktop", "Permissions", "Hooks", "Connection"][rawValue] }
         /// Standard SF Symbols, as in other Mac settings windows.
-        var symbol: String { ["gearshape", "hand.raised", "link", "network"][rawValue] }
+        var symbol: String { ["gearshape", "macwindow", "hand.raised", "link", "network"][rawValue] }
     }
 
     @ObservedObject var model: SettingsModel
@@ -233,6 +237,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             switch pane {
             case .general: general
+            case .desktop: desktop
             case .permissions: permissions
             case .hooks: hooks
             case .connection: connection
@@ -287,6 +292,28 @@ struct SettingsView: View {
                 } else {
                     hint("One per line. Empty uses the bundled verbs.")
                 }
+            }
+        }
+    }
+
+    private var desktop: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            hint("A floating window that mirrors the Touch Bar. Open it from the menu bar icon (right-click for the menu), the shortcut, or the Touch Bar; close it from its ✕.")
+            HStack {
+                Text("Opacity")
+                Slider(value: $model.desktopOpacity, in: 0.4...1)
+                Text(verbatim: "\(Int((model.desktopOpacity * 100).rounded()))%").frame(width: 44, alignment: .trailing)
+            }
+            Picker("Show/hide shortcut", selection: $model.desktopShortcut) {
+                ForEach(HotKey.Preset.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .frame(width: 320)
+            HStack {
+                Button("Reset Position") {
+                    DesktopController.resetPosition()
+                    model.note = L("The window will open at the top-right again.")
+                }
+                Spacer()
             }
         }
     }

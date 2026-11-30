@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26          # Arm64, default Xcode 26.6: macOS 26 SDK, so releases include Liquid Glass
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

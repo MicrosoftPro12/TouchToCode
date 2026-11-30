@@ -224,7 +224,7 @@ public enum UsageDisplay: String, Sendable {
 }
 
 /// When a value turns yellow (warning) or red (critical). Always judged from the used percentage.
-///   claude    — Claude Code's own: yellow from 70% used, red from 90% used
+///   claude    — Claude Code's own: yellow from 75% used, red from 90% used
 ///   codex     — Codex's own: red below 15% left (15% itself is yellow, the last warning)
 ///   remaining — yellow at 20% left or less, red at 10% left or less
 public enum LevelRule: Sendable {
@@ -234,7 +234,7 @@ public enum LevelRule: Sendable {
         guard let u = used else { return .normal }
         let left = 100 - u
         switch self {
-        case .claude: return u >= 90 ? .critical : (u >= 70 ? .warning : .normal)
+        case .claude: return u >= 90 ? .critical : (u >= 75 ? .warning : .normal)
         case .codex:
             // Judged on the whole number shown, so "15% left" is yellow and "14% left" red.
             let shown = left.rounded()

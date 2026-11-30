@@ -11,11 +11,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var serverState: HTTPServer.State = .starting
     private let settingsWindow = SettingsWindowController()
+    private lazy var desktop = DesktopController(store: store)
+    private var statusMenu = NSMenu()
     private var tick: Timer?
     private var ticks = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        store.onChange = { [weak self] in self?.touchBar.refresh() }
+        store.onChange = { [weak self] in self?.touchBar.refresh(); self?.desktop.refresh() }
 
         server.onReport = { [weak self] data in
             // Decode off the main thread; apply on main, where the store and UI live.
@@ -61,12 +63,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         touchBar.install()
         setUpStatusItem()
 
+        // Desktop window: mirrors the Touch Bar and its asks.
+        desktop.apply(config)
+        desktop.model.onAnswer = { [weak self] d in self?.touchBar.answerCurrentAsk(d) }
+        touchBar.onAsksChanged = { [weak self] a, n in self?.desktop.asksChanged(current: a, count: n) }
+        touchBar.onShowDesktop = { [weak self] in self?.desktop.open() }
+        HotKey.register(config.desktopShortcut) { [weak self] in self?.desktop.toggle() }
+
         // Countdowns and staleness once a second; pruning every 30 s.
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.ticks += 1
             if self.ticks % 30 == 0 { self.store.prune() }
             self.touchBar.refresh()
+            self.desktop.refresh()
         }
         RunLoop.main.add(t, forMode: .common)
         tick = t
@@ -80,6 +90,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.touchBar.present()
                 if let page { self.touchBar.showPage(index: page) }
             }
+        }
+
+        // Development: `--desktop` opens the desktop window; `--desktop-snapshot <png>` renders it at 6 s.
+        if args.contains("--desktop") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.desktop.open() }
+        }
+        if let i = args.firstIndex(of: "--desktop-snapshot"), args.indices.contains(i + 1) {
+            let out = URL(fileURLWithPath: args[i + 1])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.desktop.snapshot(to: out) }
         }
 
         // Development: `--bar-snapshot <png>` renders the bar 6 s after launch (use with --show).
@@ -120,6 +139,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             item.button?.title = "TTC"
         }
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
         rebuildMenu()
     }
@@ -135,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
+        addItem(menu, L("Show Window"), #selector(toggleDesktop))
         addItem(menu, L("Show on Touch Bar"), #selector(showBar))
         let settings = NSMenuItem(title: L("Settings…"), action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
@@ -144,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addItem(menu, L("Open ~/.touchtocode"), #selector(openFolder))
         menu.addItem(.separator())
         menu.addItem(withTitle: L("Quit TouchToCode"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        statusItem.menu = menu
+        statusMenu = menu
     }
 
     private func addItem(_ menu: NSMenu, _ title: String, _ action: Selector) {
@@ -154,6 +177,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showBar() { touchBar.present() }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            statusItem?.menu = statusMenu
+            statusItem?.button?.performClick(nil)
+            statusItem?.menu = nil
+        } else {
+            desktop.toggle()
+        }
+    }
+
+    @objc private func toggleDesktop() { desktop.toggle() }
 
     @objc private func showSettings() { openSettings(activate: true) }
 
@@ -165,7 +201,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .failed(let msg): listening = LF("Listener failed: %@", msg)
         }
         settingsWindow.show(listening: listening, activate: activate,
-                            onApply: { [weak self] c in self?.touchBar.apply(c) },
+                            onApply: { [weak self] c in
+                                self?.touchBar.apply(c)
+                                self?.desktop.apply(c)
+                                HotKey.register(c.desktopShortcut) { self?.desktop.toggle() }
+                            },
                             copyClaude: { [weak self] in self?.copyClaudeSetup() },
                             copyCodex: { [weak self] in self?.copyCodexSetup() })
     }

@@ -310,8 +310,8 @@ final class UsageDisplayTests: XCTestCase {
 
 final class LevelRuleTests: XCTestCase {
     func testClaudeRule() {
-        XCTAssertEqual(LevelRule.claude.level(used: 69), .normal)
-        XCTAssertEqual(LevelRule.claude.level(used: 70), .warning)
+        XCTAssertEqual(LevelRule.claude.level(used: 74), .normal)
+        XCTAssertEqual(LevelRule.claude.level(used: 75), .warning)
         XCTAssertEqual(LevelRule.claude.level(used: 90), .critical)
     }
 

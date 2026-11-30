@@ -54,13 +54,26 @@ It also picks when values turn yellow or red:
 
 | Rule | Yellow | Red | Used by |
 |---|---|---|---|
-| Claude's own | 70% used | 90% used | Claude pages with `"agent"`; everything with `"used"` |
+| Claude's own | 75% used | 90% used | Claude pages with `"agent"`; everything with `"used"` |
 | Codex's own | 15% left | below 15% left | Codex pages with `"agent"` |
 | Remaining | 20% left | 10% left | everything with `"remaining"` |
 
 Changes apply at once.
 
 No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
+
+## Desktop window
+
+No Touch Bar, or want it on screen too? The desktop window mirrors the Touch Bar in a floating,
+translucent panel (Liquid Glass on macOS 26+), top-right by default:
+
+- Open it by clicking the menu bar icon (right-click opens the menu), with **⌃⌥Space**, or from the
+  Touch Bar Overview. Close it yourself: ☰ goes to the Overview, ✕ there closes it.
+- › (or ← → after clicking it) moves between sources. Drag it anywhere; it remembers the spot.
+- A permission ask grows the window to show the request with Deny / Terminal / Allow, and jumps to
+  the asking session. If the window was closed, it appears from a small ✻ bubble and goes away
+  again after you answer.
+- Settings ▸ Desktop: opacity, shortcut, reset position.
 
 ## Releases
 

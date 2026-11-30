@@ -83,6 +83,19 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     /// A permission prompt arrived from a hook. It's shown at once (queued behind any open one)
     /// and handed back to the terminal if not answered within its timeout.
+    /// The desktop window mirrors the ask queue (current ask, count) and can answer it.
+    var onAsksChanged: ((AskRequest?, Int) -> Void)?
+    /// The Overview's window button.
+    var onShowDesktop: (() -> Void)?
+
+    private func notifyAsks() { onAsksChanged?(asks.first?.request, asks.count) }
+
+    /// Answer from the desktop window (which has its own arming delay). The first answer wins.
+    func answerCurrentAsk(_ decision: AskDecision) {
+        guard let current = asks.first else { return }
+        resolve(id: current.request.id, with: decision)
+    }
+
     func receiveAsk(_ request: AskRequest, respond: @escaping (String) -> Void) {
         asks.append(PendingAsk(request: request, respond: respond))
         let id = request.id
@@ -90,6 +103,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             self?.resolve(id: id, with: .terminal)
         }
         updateStrip()
+        notifyAsks()
         if asks.count == 1 { showCurrentAsk() } else { rebuild() }
     }
 
@@ -97,6 +111,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     func askGone(id: String) {
         guard let i = asks.firstIndex(where: { $0.request.id == id }) else { return }
         asks.remove(at: i)
+        notifyAsks()
         i == 0 ? afterAsk() : rebuild()
     }
 
@@ -129,6 +144,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         guard let i = asks.firstIndex(where: { $0.request.id == id }) else { return }
         let ask = asks.remove(at: i)
         ask.respond(decision.responseJSON(kind: ask.request.kind))
+        notifyAsks()
         i == 0 ? afterAsk() : rebuild()
     }
 
@@ -438,6 +454,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             overviewButtons[key] = button
             row.addArrangedSubview(button)
         }
+        // Opens the desktop window.
+        row.addArrangedSubview(BarButton.roundIcon("macwindow", fallback: "▭", label: L("Show Window")) { [weak self] in
+            self?.onShowDesktop?()
+        })
         overviewKeys = entries.map(\.key)
 
         let fit = row.fittingSize

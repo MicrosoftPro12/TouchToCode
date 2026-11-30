@@ -120,3 +120,15 @@
 "Save" = "保存";
 "Saved. Restart TouchToCode to use a new port or token." = "已保存。重新启动 TouchToCode 以使用新的端口或令牌。";
 "Docker: TTC_URL=http://host.docker.internal:<port>. Remote: ssh -R <port>:127.0.0.1:<port>. Set the same token as TTC_TOKEN there. A new port or token needs a restart." = "Docker：TTC_URL=http://host.docker.internal:<port>。远程：ssh -R <port>:127.0.0.1:<port>。并在那里把相同的令牌设为 TTC_TOKEN。更改端口或令牌后需要重新启动。";
+
+/* Desktop window */
+"Overview" = "概览";
+"Show Window" = "显示窗口";
+"Plan ready" = "计划已就绪";
+"Permission request" = "权限请求";
+"Desktop" = "桌面";
+"Opacity" = "不透明度";
+"Show/hide shortcut" = "显示/隐藏快捷键";
+"Reset Position" = "重置位置";
+"The window will open at the top-right again." = "窗口将重新在右上角打开。";
+"A floating window that mirrors the Touch Bar. Open it from the menu bar icon (right-click for the menu), the shortcut, or the Touch Bar; close it from its ✕." = "一个与触控栏内容一致的浮动窗口。可从菜单栏图标（右键打开菜单）、快捷键或触控栏打开；用窗口上的 ✕ 关闭。";

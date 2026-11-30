@@ -21,6 +21,9 @@ struct AppConfig {
     var claudeCacheMinutes: Double = 60
     /// "language": "system" (default), "en" or "zh-Hans". Takes effect at the next launch.
     var language: AppLanguage = .system
+    /// Desktop window: "desktopOpacity" 0.4–1 (default 0.95), "desktopShortcut" off|ctrl-opt-space|ctrl-opt-t.
+    var desktopOpacity: Double = 0.95
+    var desktopShortcut: HotKey.Preset = .ctrlOptSpace
 
     static func load() -> AppConfig {
         var c = AppConfig()
@@ -33,6 +36,8 @@ struct AppConfig {
             c.permissionSwitch = (obj["permissionSwitch"] as? Bool) ?? false
             if let m = obj["claudeCacheMinutes"] as? Double, m >= 0 { c.claudeCacheMinutes = m }
             c.language = AppLanguage(setting: obj["language"])
+            if let o = obj["desktopOpacity"] as? Double { c.desktopOpacity = min(max(o, 0.4), 1) }
+            if let k = obj["desktopShortcut"] as? String, let p = HotKey.Preset(rawValue: k) { c.desktopShortcut = p }
         }
         if let env = ProcessInfo.processInfo.environment["TTC_PORT"], let p = UInt16(env) { c.port = p }
         if let env = ProcessInfo.processInfo.environment["TTC_USAGE_DISPLAY"] { c.usageDisplay = UsageDisplay(setting: env) }
