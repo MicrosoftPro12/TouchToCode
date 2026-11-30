@@ -21,6 +21,7 @@ app:
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" build/TouchToCode.app/Contents/Info.plist
 	mkdir -p build/TouchToCode.app/Contents/Resources
 	install -m 755 collectors/ttc build/TouchToCode.app/Contents/Resources/ttc
+	cp -R packaging/Localization/*.lproj build/TouchToCode.app/Contents/Resources/
 	cp "$$(swift build $(SWIFT_FLAGS) --show-bin-path)/TouchToCode" build/TouchToCode.app/Contents/MacOS/
 	codesign --force --sign - build/TouchToCode.app >/dev/null 2>&1 || true
 	@echo "Built build/TouchToCode.app ($(VERSION))"

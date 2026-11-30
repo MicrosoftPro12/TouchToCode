@@ -1,5 +1,7 @@
 # TouchToCode
 
+**English** | [简体中文](README.zh-CN.md)
+
 > **Unpolished and experimental.** A side project, built quickly and tested lightly. Expect rough
 > edges, missing pieces, and changes without notice. It uses a private macOS API for the Touch Bar
 > and reads undocumented data from Claude Code and Codex, so an update to either can break it.
@@ -35,11 +37,12 @@ The app has no Dock icon. It adds a menu bar item and a Control Strip item: Clau
 `✻`, gray when idle, amber when a session needs you, and while any session works it animates and
 breathes gray → white → gray (Codex's 2-second rhythm). Tap it for the full bar:
 
-- **Overview:** one button per source. Tap one to open its page.
-- **Source page:** swipe or ◀ ▶ to move between pages. ✕ goes back to the Overview; ✕ on the
+- **Overview:** one button per source; slide it when there are more than fit. Tap one to open
+  its page.
+- **Source page:** swipe or tap › to move between sources. ✕ goes back to the Overview; ✕ on the
   Overview closes the bar.
 
-How numbers are shown is set by `usageDisplay` in `~/.touchtocode/config.json`:
+How numbers are shown is set in Settings ▸ General (`usageDisplay` in `~/.touchtocode/config.json`):
 
 | Value | Shows |
 |---|---|
@@ -55,7 +58,7 @@ It also picks when values turn yellow or red:
 | Codex's own | 15% left | below 15% left | Codex pages with `"agent"` |
 | Remaining | 20% left | 10% left | everything with `"remaining"` |
 
-Restart the app after changing it.
+Changes apply at once.
 
 No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
 
@@ -132,8 +135,8 @@ Each page shows the session's permission mode after its name (`default`, `edits`
 `bypass` and `don't ask` in red), as reported by the latest hook, so it updates at the next prompt
 or tool call. It's display-only.
 
-**Permission switch (experimental, off by default).** With `"permissionSwitch": true` in
-`~/.touchtocode/config.json`, the chip becomes a `⇧⇥ plan` button that sends Shift+Tab to the
+**Permission switch (experimental, off by default).** Turned on in Settings ▸ Permissions
+(`"permissionSwitch": true` in `~/.touchtocode/config.json`), the chip becomes a `⇧⇥ plan` button that sends Shift+Tab to the
 session's terminal, the same as pressing it yourself:
 
 - Claude Code cycles its permission modes; Codex only toggles Default ↔ Plan. Codex's permission
@@ -149,8 +152,8 @@ Claude's cycle can include `bypass` if you started Claude with it allowed; watch
 
 After a Claude turn ends, its page shows how long Claude's prompt cache stays warm: `cache 58m`,
 amber in the last 5 minutes, `cache cold` once expired. Resuming while it's warm is cheaper and
-faster. It resets when Claude starts working again. The length is `claudeCacheMinutes` in
-`~/.touchtocode/config.json`: 60 (default, Claude account), 5 (API key), or 0 to hide it.
+faster. It resets when Claude starts working again. Set the length in Settings ▸ General
+(`claudeCacheMinutes`): 60 min (default, Claude account), 5 min (API key), custom, or off.
 
 ## Claude verbs
 
@@ -158,11 +161,19 @@ Claude pages show a verb while working (`✻ Clauding…`), `✻ Asking…` when
 the verb in past tense when idle (`✻ Clauded`). The verbs come from, in order:
 
 1. Claude Code's own `spinnerVerbs` in `~/.claude/settings.json`, if set.
-2. Otherwise TouchToCode's `spinnerVerbs` in `~/.touchtocode/config.json`:
-   `{"spinnerVerbs": {"mode": "append", "verbs": ["Brewing"]}}` (`replace` uses only yours).
+2. Otherwise TouchToCode's own verbs, set in Settings ▸ General (added to the bundled ones, or
+   replacing them).
 3. Otherwise the bundled verbs: Clauding, Working, Cooking.
 
-Read at launch; restart the app after changing them.
+Verbs set in Settings apply at once; a change to `~/.claude/settings.json` needs an app restart.
+
+## Language
+
+The app follows the macOS language: English and Simplified Chinese (简体中文) so far. Settings ▸
+General ▸ Language picks one regardless of macOS, after a restart. Words that mirror the tools'
+own terminals stay as the tools write them: Claude's verbs (`Clauding…`), Codex's `Working`, and
+permission mode names. Translations live in `packaging/Localization/<lang>.lproj/Localizable.strings`;
+a test checks that every string in the app has a Chinese translation.
 
 ## Privacy
 

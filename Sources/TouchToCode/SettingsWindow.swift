@@ -11,15 +11,21 @@ final class SettingsModel: ObservableObject {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .account: return "60 min (Claude account)"
-            case .apiKey: return "5 min (API key)"
-            case .custom: return "Custom"
-            case .off: return "Off"
+            case .account: return L("60 min (Claude account)")
+            case .apiKey: return L("5 min (API key)")
+            case .custom: return L("Custom")
+            case .off: return L("Off")
             }
         }
     }
 
     @Published var usageDisplay: UsageDisplay { didSet { save(["usageDisplay": usageDisplay.rawValue]) } }
+    @Published var language: AppLanguage {
+        didSet {
+            save(["language": language == .system ? nil : language.rawValue])
+            if !loading { note = L("Restart TouchToCode to change the language.") }
+        }
+    }
     @Published var permissionSwitch: Bool { didSet { save(["permissionSwitch": permissionSwitch]) } }
     @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
     @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
@@ -54,7 +60,7 @@ final class SettingsModel: ObservableObject {
         guard let scope else { claudeHookStatus = ""; codexHookStatus = ""; return }
         func status(_ t: HookInstaller.Tool) -> String {
             let file = HookFiles.file(for: t, scope: scope, home: home).path.replacingOccurrences(of: home.path, with: "~")
-            return (HookFiles.isInstalled(t, scope: scope, home: home) ? "Installed in " : "Not installed · ") + file
+            return HookFiles.isInstalled(t, scope: scope, home: home) ? LF("Installed in %@", file) : LF("Not installed · %@", file)
         }
         claudeHookStatus = status(.claude)
         codexHookStatus = status(.codex)
@@ -65,28 +71,29 @@ final class SettingsModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose the project folder to install TouchToCode's hooks in."
+        panel.prompt = L("Choose")
+        panel.message = L("Choose the project folder to install TouchToCode's hooks in.")
         if panel.runModal() == .OK, let url = panel.url { projectFolder = url }
     }
 
     func applyHooks(remove: Bool) {
-        guard let scope else { note = "Choose a project folder first."; return }
+        guard let scope else { note = L("Choose a project folder first."); return }
         let tools = [hookClaude ? HookInstaller.Tool.claude : nil, hookCodex ? .codex : nil].compactMap { $0 }
-        guard !tools.isEmpty else { note = "Pick Claude Code, Codex, or both."; return }
+        guard !tools.isEmpty else { note = L("Pick Claude Code, Codex, or both."); return }
         do {
-            if !remove, TtcInstaller.status() == "Not installed" { try TtcInstaller.install() }
+            if !remove, TtcInstaller.state() == .notInstalled { try TtcInstaller.install() }
             var changed: [String] = []
             for t in tools {
                 let url = try HookFiles.apply(t, scope: scope, home: home, ttcPath: TtcInstaller.installed.path, remove: remove)
                 changed.append(url.path.replacingOccurrences(of: home.path, with: "~"))
             }
+            let files = changed.joined(separator: L(" and "))
             if remove {
-                note = "Removed from " + changed.joined(separator: " and ") + "."
+                note = LF("Removed from %@.", files)
             } else {
-                var n = "Installed in " + changed.joined(separator: " and ") + "."
-                if tools.contains(.codex) { n += " Approve the new hooks once in Codex." }
-                if hooksForProject { n += " Restart sessions in that folder to use them." }
+                var n = LF("Installed in %@.", files)
+                if tools.contains(.codex) { n += " " + L("Approve the new hooks once in Codex.") }
+                if hooksForProject { n += " " + L("Restart sessions in that folder to use them.") }
                 note = n
             }
         } catch {
@@ -106,6 +113,7 @@ final class SettingsModel: ObservableObject {
         let raw = (try? Data(contentsOf: AppConfig.file))
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
         usageDisplay = c.usageDisplay
+        language = c.language
         permissionSwitch = c.permissionSwitch
         switch c.claudeCacheMinutes {
         case 60: cacheChoice = .account
@@ -130,21 +138,21 @@ final class SettingsModel: ObservableObject {
             .appendingPathComponent(".claude/settings.json")))
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         claudeOverridesVerbs = ClaudeIndicator.verbs(claudeSettings: claude) != ClaudeIndicator.bundledVerbs
-        ttcStatus = TtcInstaller.status()
+        ttcStatus = TtcInstaller.state().text
         refreshHookStatus()
     }
 
     func saveVerbs() {
         let verbs = ConfigFile.parseVerbs(verbsText)
         save(["spinnerVerbs": verbs.isEmpty ? nil : ["mode": verbsReplace ? "replace" : "append", "verbs": verbs]])
-        note = verbs.isEmpty ? "Using the bundled verbs." : "Verbs saved."
+        note = verbs.isEmpty ? L("Using the bundled verbs.") : L("Verbs saved.")
     }
 
     func saveConnection() {
         var updates: [String: Any?] = ["token": token.isEmpty ? nil : token]
         if let p = UInt16(port), p > 0 { updates["port"] = Int(p) }
         save(updates)
-        note = "Saved. Restart TouchToCode to use a new port or token."
+        note = L("Saved. Restart TouchToCode to use a new port or token.")
     }
 
     private func saveCache() {
@@ -162,7 +170,7 @@ final class SettingsModel: ObservableObject {
             try ConfigFile.save(updates, to: AppConfig.file)
             onApply(AppConfig.load())
         } catch {
-            note = "Couldn't save: \(error.localizedDescription)"
+            note = LF("Couldn't save: %@", error.localizedDescription)
         }
     }
 }
@@ -172,19 +180,30 @@ enum TtcInstaller {
     static var bundled: URL? { Bundle.main.url(forResource: "ttc", withExtension: nil) }
     static var installed: URL { AppConfig.binDirectory.appendingPathComponent("ttc") }
 
-    static func status() -> String {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: installed.path) else { return "Not installed" }
-        if let b = bundled, let a = try? Data(contentsOf: b), let i = try? Data(contentsOf: installed), a != i {
-            return "Installed (older than this app's copy)"
+    enum State {
+        case notInstalled, outdated, installed
+        var text: String {
+            switch self {
+            case .notInstalled: return L("Not installed")
+            case .outdated: return L("Installed (older than this app's copy)")
+            case .installed: return L("Installed")
+            }
         }
-        return "Installed"
+    }
+
+    static func state() -> State {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: installed.path) else { return .notInstalled }
+        if let b = bundled, let a = try? Data(contentsOf: b), let i = try? Data(contentsOf: installed), a != i {
+            return .outdated
+        }
+        return .installed
     }
 
     static func install() throws {
         guard let source = bundled else {
             throw NSError(domain: "TouchToCode", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "This build has no bundled ttc. Run `make collectors`."])
+                          userInfo: [NSLocalizedDescriptionKey: L("This build has no bundled ttc. Run `make collectors`.")])
         }
         let fm = FileManager.default
         try fm.createDirectory(at: AppConfig.binDirectory, withIntermediateDirectories: true)
@@ -241,6 +260,10 @@ struct SettingsView: View {
                     Text("Used").tag(UsageDisplay.used)
                 }
                 hint("Each tool's own: Claude shows used, Codex shows left. Yellow and red always mean running low.")
+                Picker("Language", selection: $model.language) {
+                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                hint("Takes effect after restarting TouchToCode.")
             }
             section("Claude") {
                 Picker("Cache countdown", selection: $model.cacheChoice) {
@@ -275,7 +298,7 @@ struct SettingsView: View {
             hint("Off: the chip only shows the mode.")
             if model.permissionSwitch {
                 HStack {
-                    Text(model.accessibilityGranted ? "Accessibility: allowed" : "Accessibility: not allowed yet")
+                    Text(model.accessibilityGranted ? L("Accessibility: allowed") : L("Accessibility: not allowed yet"))
                         .foregroundColor(model.accessibilityGranted ? .green : .orange)
                     Spacer()
                     Button("Open Accessibility Settings") {
@@ -297,7 +320,7 @@ struct SettingsView: View {
             if model.hooksForProject {
                 HStack {
                     Text(model.projectFolder?.path.replacingOccurrences(
-                            of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~") ?? "No folder chosen")
+                            of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~") ?? L("No folder chosen"))
                         .foregroundColor(model.projectFolder == nil ? .secondary : .primary)
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
@@ -306,9 +329,9 @@ struct SettingsView: View {
                 hint("Personal to you: Claude's settings.local.json and Codex's .codex/hooks.json, both kept out of git.")
             }
             Toggle("Claude Code", isOn: $model.hookClaude)
-            if !model.claudeHookStatus.isEmpty { hint(model.claudeHookStatus) }
+            if !model.claudeHookStatus.isEmpty { hintText(model.claudeHookStatus) }
             Toggle("Codex", isOn: $model.hookCodex)
-            if !model.codexHookStatus.isEmpty { hint(model.codexHookStatus) }
+            if !model.codexHookStatus.isEmpty { hintText(model.codexHookStatus) }
             HStack {
                 Button("Install Hooks") { model.applyHooks(remove: false) }
                 Button("Remove Hooks") { model.applyHooks(remove: true) }
@@ -320,14 +343,14 @@ struct SettingsView: View {
                 Text("ttc collector: \(model.ttcStatus)")
                 Spacer()
                 Button("Install ttc") {
-                    do { try TtcInstaller.install(); model.note = "Installed ~/.touchtocode/bin/ttc." }
+                    do { try TtcInstaller.install(); model.note = L("Installed ~/.touchtocode/bin/ttc.") }
                     catch { model.note = error.localizedDescription }
                     model.refreshStatus()
                 }
             }
             HStack {
-                Button("Copy Claude Code Setup") { copyClaude(); model.note = "Copied. Merge it into ~/.claude/settings.json." }
-                Button("Copy Codex Setup") { copyCodex(); model.note = "Copied. Put it in ~/.codex/hooks.json." }
+                Button("Copy Claude Code Setup") { copyClaude(); model.note = L("Copied. Merge it into ~/.claude/settings.json.") }
+                Button("Copy Codex Setup") { copyCodex(); model.note = L("Copied. Put it in ~/.codex/hooks.json.") }
             }
             hint("For setting up by hand, e.g. in Docker or on another machine.")
         }
@@ -350,15 +373,21 @@ struct SettingsView: View {
 
     // MARK: Helpers
 
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             content()
         }
     }
 
-    private func hint(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+    /// A literal hint, looked up in Localizable.strings.
+    private func hint(_ key: LocalizedStringKey) -> some View {
+        Text(key).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Text that is already localized (built in the model).
+    private func hintText(_ text: String) -> some View {
+        Text(verbatim: text).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -369,7 +398,9 @@ final class SettingsWindowController {
     private var model: SettingsModel?
     private var tabs: NSTabViewController?
 
-    func show(listening: String, onApply: @escaping (AppConfig) -> Void,
+    /// `activate: false` (development snapshots) shows the window without taking keyboard focus,
+    /// so typing in other apps can't land in it.
+    func show(listening: String, activate: Bool = true, onApply: @escaping (AppConfig) -> Void,
               copyClaude: @escaping () -> Void, copyCodex: @escaping () -> Void) {
         if window == nil {
             let model = SettingsModel(listening: listening, onApply: onApply)
@@ -384,7 +415,7 @@ final class SettingsWindowController {
                     host.preferredContentSize = host.view.fittingSize
                 }
                 let item = NSTabViewItem(viewController: host)
-                item.label = pane.title
+                item.label = L(pane.title)
                 item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
                 tabs.addTabViewItem(item)
             }
@@ -399,8 +430,12 @@ final class SettingsWindowController {
             self.tabs = tabs
         }
         model?.refreshStatus()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        if activate {
+            NSApp.activate(ignoringOtherApps: true)
+            window?.makeKeyAndOrderFront(nil)
+        } else {
+            window?.orderFrontRegardless()
+        }
         if ProcessInfo.processInfo.environment["TTC_RESIZE_TEST"] != nil { resizeTest() }
     }
 

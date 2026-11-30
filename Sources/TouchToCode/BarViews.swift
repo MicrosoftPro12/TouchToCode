@@ -17,7 +17,7 @@ final class BarButton: NSButton {
     /// The single paging control: a chevron that moves to the next page (wrapping to the Overview).
     static func next(_ action: @escaping () -> Void) -> BarButton {
         // Round and borderless, matching the close button at the other end.
-        roundIcon("chevron.forward.circle.fill", fallback: "›", label: "Next page", action: action)
+        roundIcon("chevron.forward.circle.fill", fallback: "›", label: L("Next page"), action: action)
     }
 
     /// A borderless SF Symbol circle in the system close-box colors (light glyph on dark disc).
@@ -40,7 +40,7 @@ final class BarButton: NSButton {
 
     /// Round, borderless ✕ in the style of the system's close box.
     static func close(_ action: @escaping () -> Void) -> BarButton {
-        roundIcon("xmark.circle.fill", fallback: "ⓧ", label: "Close", action: action)
+        roundIcon("xmark.circle.fill", fallback: "ⓧ", label: L("Close"), action: action)
     }
 
     @objc private func fire() { handler?() }
@@ -171,7 +171,7 @@ final class ActivityLabel: NSView {
             text.attributedStringValue = Self.claudeSweep("\(verb ?? ClaudeIndicator.bundledVerbs[0])…", elapsed: t)
         case (.claude, .needsInput):
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.restingGlyph, Theme.warning)], font: Theme.monoFont)
-            text.attributedStringValue = Theme.attributed([("Asking…", Theme.warning)], font: Theme.monoFont)
+            text.attributedStringValue = Theme.attributed([(L("Asking…"), Theme.warning)], font: Theme.monoFont)
         case (.claude, .idle):
             // The last verb in past tense ("Cooked"), or the name if it hasn't worked yet.
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.restingGlyph, Theme.dim)], font: Theme.monoFont)
@@ -179,7 +179,7 @@ final class ActivityLabel: NSView {
                                                           font: Theme.monoFont)
         case (.codex, .needsInput):
             glyph.stringValue = ""
-            text.attributedStringValue = Theme.attributed([("Asking", Theme.warning)], font: Theme.monoFont)
+            text.attributedStringValue = Theme.attributed([(L("Asking"), Theme.warning)], font: Theme.monoFont)
         case (.codex, .idle):
             glyph.stringValue = ""
             text.attributedStringValue = Theme.attributed([(verb.map(ClaudeIndicator.pastTense) ?? "Codex", Theme.dim)],

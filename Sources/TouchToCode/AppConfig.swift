@@ -19,6 +19,8 @@ struct AppConfig {
     /// "claudeCacheMinutes": how long Claude's prompt cache lasts after a turn (60 with a Claude
     /// account, 5 with an API key). 0 hides the countdown.
     var claudeCacheMinutes: Double = 60
+    /// "language": "system" (default), "en" or "zh-Hans". Takes effect at the next launch.
+    var language: AppLanguage = .system
 
     static func load() -> AppConfig {
         var c = AppConfig()
@@ -30,6 +32,7 @@ struct AppConfig {
             c.usageDisplay = UsageDisplay(setting: obj["usageDisplay"])
             c.permissionSwitch = (obj["permissionSwitch"] as? Bool) ?? false
             if let m = obj["claudeCacheMinutes"] as? Double, m >= 0 { c.claudeCacheMinutes = m }
+            c.language = AppLanguage(setting: obj["language"])
         }
         if let env = ProcessInfo.processInfo.environment["TTC_PORT"], let p = UInt16(env) { c.port = p }
         if let env = ProcessInfo.processInfo.environment["TTC_USAGE_DISPLAY"] { c.usageDisplay = UsageDisplay(setting: env) }

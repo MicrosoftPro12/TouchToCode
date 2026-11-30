@@ -623,3 +623,41 @@ final class HookFilesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), "{ not json")   // left unchanged
     }
 }
+
+/// Every localized string in the sources must have a Chinese translation.
+final class LocalizationTests: XCTestCase {
+    private var root: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent() }
+
+    private func keys(in text: String, pattern: String) -> Set<String> {
+        let re = try! NSRegularExpression(pattern: pattern)
+        let ns = text as NSString
+        return Set(re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) })
+    }
+
+    func testChineseCoversEveryKey() throws {
+        let fm = FileManager.default
+        var used = Set<String>()
+        for dir in ["Sources/TouchToCode", "Sources/TouchToCodeCore"] {
+            for name in try fm.contentsOfDirectory(atPath: root.appendingPathComponent(dir).path) where name.hasSuffix(".swift") {
+                let text = try String(contentsOf: root.appendingPathComponent("\(dir)/\(name)"), encoding: .utf8)
+                // L("…") and LF("…", …)
+                used.formUnion(keys(in: text, pattern: #"\bLF?\("((?:[^"\\]|\\.)*)""#))
+                // SwiftUI labels written as literals (localized automatically).
+                if name == "SettingsWindow.swift" {
+                    used.formUnion(keys(in: text, pattern: #"\b(?:Text|Toggle|Button|Picker|hint|section)\("((?:[^"\\]|\\.)*)""#))
+                }
+            }
+        }
+        // Interpolated SwiftUI keys appear in the strings file as format keys.
+        used.remove("\\(model.customMinutes) min"); used.insert("%lld min")
+        used.remove("ttc collector: \\(model.ttcStatus)"); used.insert("ttc collector: %@")
+        // Names that are the same in every language.
+        used.subtract(["Claude", "Claude Code", "Codex", "47800"])
+
+        let strings = root.appendingPathComponent("packaging/Localization/zh-Hans.lproj/Localizable.strings")
+        let table = try XCTUnwrap(NSDictionary(contentsOf: strings) as? [String: String])
+        let missing = used.subtracting(table.keys).sorted()
+        XCTAssertTrue(missing.isEmpty, "Missing zh-Hans translations: \(missing)")
+        XCTAssertGreaterThan(used.count, 80)
+    }
+}

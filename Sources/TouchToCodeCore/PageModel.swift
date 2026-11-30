@@ -84,7 +84,7 @@ public enum PageModel {
     public static func page(_ source: SourceState, now: Date = Date(),
                             localNames: Set<String> = localHostNames()) -> PageContent {
         let badge = badge(for: source, localNames: localNames)
-        let originText = badge == .local ? "local" : source.key.origin
+        let originText = badge == .local ? L("local") : source.key.origin
         let session = source.currentSession
         let age = now.timeIntervalSince(source.lastSeen)
         return PageContent(
@@ -178,9 +178,9 @@ public enum Format {
 
     public static func age(_ secs: TimeInterval) -> String {
         let m = Int(secs / 60)
-        if m < 60 { return "\(m)m ago" }
-        if m < 60 * 24 { return "\(m / 60)h ago" }
-        return "\(m / 60 / 24)d ago"
+        if m < 60 { return LF("%dm ago", m) }
+        if m < 60 * 24 { return LF("%dh ago", m / 60) }
+        return LF("%dd ago", m / 60 / 24)
     }
 }
 

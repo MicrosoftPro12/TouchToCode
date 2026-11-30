@@ -77,9 +77,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private var asks: [PendingAsk] = []
     private var askArmed = false
     private var presentedBeforeAsk = false
-    private lazy var denyButton = BarButton(Theme.attributed([("Deny", Theme.critical)])) { [weak self] in self?.answer(.deny) }
-    private lazy var terminalButton = BarButton(Theme.attributed([("Terminal", Theme.dim)])) { [weak self] in self?.answer(.terminal) }
-    private lazy var allowButton = BarButton(Theme.attributed([("Allow", Theme.working)])) { [weak self] in self?.answer(.allow) }
+    private lazy var denyButton = BarButton(Theme.attributed([(L("Deny"), Theme.critical)])) { [weak self] in self?.answer(.deny) }
+    private lazy var terminalButton = BarButton(Theme.attributed([(L("Terminal"), Theme.dim)])) { [weak self] in self?.answer(.terminal) }
+    private lazy var allowButton = BarButton(Theme.attributed([(L("Allow"), Theme.working)])) { [weak self] in self?.answer(.allow) }
 
     /// A permission prompt arrived from a hook. It's shown at once (queued behind any open one)
     /// and handed back to the terminal if not answered within its timeout.
@@ -374,8 +374,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let title = page?.title ?? "\(r.key.agent.displayName) · \(r.key.origin)"
         let verb: String
         switch (r.kind, r.toolName) {
-        case (.plan, _): verb = "Plan:"
-        case (_, "Bash"), (_, "shell"), (_, "exec_command"), (_, "local_shell"): verb = "Run:"
+        case (.plan, _): verb = L("Plan:")
+        case (_, "Bash"), (_, "shell"), (_, "exec_command"), (_, "local_shell"): verb = L("Run:")
         default: verb = ""
         }
         var parts: [(String, NSColor)] = [("⚠ ", Theme.warning), ("\(badge) \(title)  ", Theme.dim)]
@@ -388,8 +388,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         content.addArrangedSubview(label)
 
         let plan = r.kind == .plan
-        denyButton.attributedTitle = Theme.attributed([(plan ? "Keep planning" : "Deny", Theme.critical)])
-        allowButton.attributedTitle = Theme.attributed([(plan ? "Approve" : "Allow", Theme.working)])
+        denyButton.attributedTitle = Theme.attributed([(plan ? L("Keep planning") : L("Deny"), Theme.critical)])
+        allowButton.attributedTitle = Theme.attributed([(plan ? L("Approve") : L("Allow"), Theme.working)])
         for b in [denyButton, terminalButton, allowButton] { b.isEnabled = askArmed }
         updateFrameTimer()
     }
@@ -408,7 +408,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let ctxLevel = rule.level(used: e.contextPercent), limitLevel = rule.level(used: e.highestLimit)
         parts.append(("◔\(Format.percent(conv.shown(e.contextPercent))) ", Theme.color(ctxLevel)))
         parts.append(("▮\(Format.percent(conv.shown(e.highestLimit)))", Theme.color(limitLevel)))
-        if conv == .left { parts.append((" left", Theme.dim)) }
+        if conv == .left { parts.append((" " + L("left"), Theme.dim)) }
         if ctxLevel == .critical || limitLevel == .critical { parts.append((" ⚠", Theme.critical)) }
         return Theme.attributed(parts)
     }
@@ -425,7 +425,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let entries = PageModel.overview(store.orderedSources)
         if entries.isEmpty {
             let l = NSTextField.barLabel()
-            l.attributedStringValue = Theme.attributed([("Waiting for Claude Code / Codex reports…", Theme.dim)])
+            l.attributedStringValue = Theme.attributed([(L("Waiting for Claude Code / Codex reports…"), Theme.dim)])
             content.addArrangedSubview(l)
             return
         }
@@ -493,7 +493,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             let key = p.key
             // Plain dim text, no bezel; tapping it still switches between sessions.
             // The session's folder: reads as "Working… on my-proj".
-            let session = BarButton(Theme.attributed([("on \(name)\(more)", Theme.dim)], font: Theme.smallFont)) { [weak self] in
+            let session = BarButton(Theme.attributed([(LF("on %@", name) + more, Theme.dim)], font: Theme.smallFont)) { [weak self] in
                 self?.store.cycleSession(for: key)
             }
             session.isBordered = false
@@ -505,10 +505,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let conv = usageDisplay.convention(for: p.key.agent)
         let rule = usageDisplay.levelRule(for: p.key.agent)
         // Claude calls its 5-hour window the "session" limit; Codex just says 5h.
-        let fiveHourName = p.key.agent == .claude ? "Session" : "5h"
-        content.addArrangedSubview(metric("Context", p.contextPercent, rule.level(used: p.contextPercent), conv, countdown: nil))
+        let fiveHourName = p.key.agent == .claude ? L("Session") : "5h"
+        content.addArrangedSubview(metric(L("Context"), p.contextPercent, rule.level(used: p.contextPercent), conv, countdown: nil))
         if let w = p.fiveHour { content.addArrangedSubview(metric(fiveHourName, w.percent, rule.level(used: w.percent), conv, countdown: w)) }
-        if let w = p.weekly { content.addArrangedSubview(metric("Weekly", w.percent, rule.level(used: w.percent), conv, countdown: w)) }
+        if let w = p.weekly { content.addArrangedSubview(metric(L("Weekly"), w.percent, rule.level(used: w.percent), conv, countdown: w)) }
 
         if let stale = p.staleFor {
             let l = NSTextField.barLabel()
@@ -525,10 +525,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let text: String, color: NSColor
         switch state {
         case .warm(let left):
-            text = "cache " + (Format.countdown(until: Date().addingTimeInterval(left), now: Date()) ?? "1m")
+            text = LF("cache %@", Format.countdown(until: Date().addingTimeInterval(left), now: Date()) ?? "1m")
             color = left <= 5 * 60 ? Theme.warning : Theme.dim
         case .cold:
-            text = "cache cold"
+            text = L("cache cold")
             color = NSColor(white: 0.4, alpha: 1)
         }
         let l = NSTextField.barLabel()
@@ -587,9 +587,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
         let value = NSTextField.barLabel()
         var parts: [(String, NSColor)] = [(Format.percent(pct), Theme.color(level))]
-        if conv == .left, pct != nil { parts.append((" left", Theme.dim)) }
+        if conv == .left, pct != nil { parts.append((" " + L("left"), Theme.dim)) }
         if let w {
-            if w.hasReset { parts.append((" reset", Theme.dim)) }
+            if w.hasReset { parts.append((" " + L("reset"), Theme.dim)) }
             else if let c = w.countdown { parts.append((" ⟳\(c)", Theme.dim)) }
         }
         value.attributedStringValue = Theme.attributed(parts)
@@ -627,6 +627,21 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             frameTimer?.invalidate()
             frameTimer = nil
         }
+    }
+
+    /// Development: writes the text of everything on the bar (buttons and labels, in order) to a
+    /// file, to check wording and translations without a Touch Bar.
+    func snapshot(to url: URL) {
+        func texts(_ v: NSView) -> [String] {
+            if let b = v as? NSButton { return [b.attributedTitle.string] }
+            if let t = v as? NSTextField { return [t.attributedStringValue.string] }
+            return v.subviews.flatMap(texts)
+        }
+        var line = texts(content).filter { !$0.isEmpty }
+        if bar.defaultItemIdentifiers.contains(Self.denyID) {
+            line = [denyButton.attributedTitle.string] + line + [terminalButton.attributedTitle.string, allowButton.attributedTitle.string]
+        }
+        try? (line.joined(separator: " | ") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     // MARK: NSTouchBarDelegate

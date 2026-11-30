@@ -1,0 +1,171 @@
+# TouchToCode
+
+[English](README.md) | **简体中文**
+
+> **尚未打磨的实验性项目。** 这是一个快速做出来、测试有限的业余项目。可能有不少粗糙之处和缺失的功能，
+> 也可能随时变动。它使用 macOS 的私有 API 来控制触控栏，并读取 Claude Code 和 Codex 未公开的数据，
+> 因此任何一方更新都可能让它失效。使用风险自负，并请保留各工具自带的权限确认作为最后一道防线。
+
+在 MacBook Pro 的触控栏上显示 Claude Code 和 Codex 的用量：上下文占用百分比，以及 5 小时和每周限额与
+重置倒计时，覆盖这些工具运行的所有地方（本机、Docker、SSH 主机）。它还可以在触控栏上回应权限确认。
+
+状态：已在真实的 Claude Code 会话中，以及在 Xcode 触控栏模拟器中用模拟数据测试过。Codex 只用模拟数据
+测试过，也尚未在实体触控栏上试用。
+
+与 Anthropic 或 OpenAI 无关，也未获其认可。Claude Code 和 Codex 是它们各自的产品。
+
+## 系统要求
+
+- 运行于 macOS 12 Monterey 或更高版本（Intel 或 Apple 芯片）。触控栏需要 2016–2020 年的 MacBook Pro；
+  其他 Mac 上可以使用 Xcode 的触控栏模拟器。
+- 构建需要 Xcode 15 或更高版本（Swift 5.9），Ventura 上也可以构建。
+- 从其他 Mac 拷贝过来的版本只有临时（ad-hoc）签名，所以 macOS 第一次会阻止打开：在应用上点右键 ▸ 打开，
+  或运行 `xattr -dr com.apple.quarantine TouchToCode.app`。权限切换所需的辅助功能权限，在每台 Mac 上
+  以及每次重新构建后都要重新授权。
+
+## 构建与运行
+
+```sh
+make            # 通用二进制（arm64 + x86_64）build/TouchToCode.app
+make test       # 单元测试
+make run        # 构建并打开
+```
+
+应用没有程序坞图标。它会在菜单栏添加一个图标，并在控制条中添加一个项目：Claude 的星芒 `✻`，空闲时为
+灰色，有会话需要你处理时为琥珀色，有会话在工作时会转动，并按 Codex 的 2 秒节奏在灰色和白色之间呼吸。
+轻点它即可展开完整的触控栏：
+
+- **概览：** 每个来源一个按钮；放不下时可以滑动。轻点某个来源即可打开它的页面。
+- **来源页面：** 滑动或轻点 › 在来源之间切换。✕ 返回概览；在概览上点 ✕ 会收起触控栏。
+
+数字的显示方式在“设置 ▸ 通用”中设置（`~/.touchtocode/config.json` 里的 `usageDisplay`）：
+
+| 值 | 显示 |
+|---|---|
+| `"agent"`（默认） | 按各工具习惯：Claude 页面显示**已用**，Codex 页面显示**剩余**（`80% 剩余`） |
+| `"remaining"` | 全部显示剩余 |
+| `"used"` | 全部显示已用 |
+
+它也决定数值何时变成黄色或红色：
+
+| 规则 | 黄色 | 红色 | 适用于 |
+|---|---|---|---|
+| Claude 自己的规则 | 已用 70% | 已用 90% | `"agent"` 下的 Claude 页面；`"used"` 下的全部页面 |
+| Codex 自己的规则 | 剩余 15% | 剩余低于 15% | `"agent"` 下的 Codex 页面 |
+| 剩余规则 | 剩余 20% | 剩余 10% | `"remaining"` 下的全部页面 |
+
+更改会立即生效。
+
+这台 Mac 没有触控栏？可以使用 Xcode 的模拟器：**Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**。
+
+## 发布
+
+GitHub Actions（`.github/workflows/build.yml`）会在每次推送到 `main` 以及每个拉取请求时运行测试并构建
+通用版本，压缩好的应用会附在每次运行上。推送版本标签会发布一个 GitHub Release，附带
+`TouchToCode-<版本>.zip` 及其 SHA-256：
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+在本地，`make zip VERSION=0.2.0` 会在 `build/` 中生成同样的压缩包。
+
+## 设置
+
+菜单栏图标 ▸ **设置…**（⌘,），无需手动编辑任何文件：
+
+- **通用：** 用量数字、Claude 缓存倒计时、Claude 动词、语言。
+- **权限：** 实验性的权限切换，以及辅助功能授权状态。
+- **钩子：** 为 Claude Code 和/或 Codex 安装或移除钩子，可选择**全局**或**单个项目**（选择其文件夹）。
+  项目安装只对你生效：Claude 的 `.claude/settings.local.json` 和 Codex 的 `.codex/hooks.json`，都会加入
+  仓库的 `.git/info/exclude`。你自己的钩子会保留，现有的 Claude 状态栏会继续工作（串联调用），每个文件
+  会备份一次（`.ttc-backup`）。另外还可以安装 `ttc`（应用自带一份）以及拷贝配置片段。
+- **连接：** 端口和令牌（重新启动后生效）。
+
+更改会保存到 `~/.touchtocode/config.json` 并立即生效。
+
+## 不安装 Claude Code 或 Codex 也能试用
+
+```sh
+scripts/mock-feed.sh demo    # 4 个模拟来源
+scripts/mock-feed.sh grow    # Claude 的上下文逐渐升到琥珀色和红色
+scripts/mock-feed.sh idle    # 停止动画
+scripts/mock-feed.sh state   # 以 JSON 显示应用当前会展示的内容
+scripts/mock-feed.sh end     # 结束模拟会话
+```
+
+## 连接 Claude Code 和 Codex
+
+最简单的方式：设置 ▸ **钩子** ▸ 安装钩子（全局或单个项目）。手动方式：
+
+1. 设置 ▸ **安装 ttc**（或 `make collectors`），会安装 `~/.touchtocode/bin/ttc`。
+2. 菜单栏图标 ▸ **拷贝 Claude Code 配置**，合并到 `~/.claude/settings.json`。
+   如果你已经有 `statusLine`，把它的命令设为 `TTC_CHAIN_STATUSLINE` 即可保留。
+3. 菜单栏图标 ▸ **拷贝 Codex 配置**，放入 `~/.codex/hooks.json`。然后在 Codex 中批准一次新的钩子。
+
+Docker 或 SSH：把 `collectors/ttc` 拷贝到那个环境中，并设置 `TTC_URL`
+（`http://host.docker.internal:47800`，或使用 `ssh -R 47800:127.0.0.1:47800`）和 `TTC_ORIGIN`。
+
+## 权限确认
+
+当 Claude Code 或 Codex 请求权限（Bash 命令、文件编辑、Claude 的计划批准）时，触控栏会显示该请求：
+
+```
+[拒绝]  ⚠ 💻 Claude · 本机  运行： git push --force origin main        [终端] [允许]
+[继续规划]  ⚠ 💻 Claude · 本机  计划： Add OAuth login              [终端] [批准]
+```
+
+- 按钮出现后的 0.7 秒内不响应轻点，避免误触数字键附近的触控栏时直接作答。
+- 轻点**终端**、20 秒内未作答（`TTC_ASK_TIMEOUT`）或应用未运行时：工具会照常显示自己的确认提示。
+  多个请求会依次排队。
+- 它使用两个工具都有的 `PermissionRequest` 钩子（包含在拷贝的配置片段中），该钩子在工具自己的提示之前
+  运行。等待期间，终端会显示“Waiting for Touch Bar…”。
+- 请求中会带上要批准的命令或文件路径，以便在触控栏上显示。不会保存任何内容。
+
+## 权限模式
+
+每个页面会在会话名称后显示其权限模式（`default`、`edits`、`plan`、`auto`；`bypass` 和 `don't ask`
+显示为红色），取自最近一次钩子的上报，因此会在下一次提问或工具调用时更新。它仅用于显示。
+
+**权限切换（实验性，默认关闭）。** 在“设置 ▸ 权限”中开启（`~/.touchtocode/config.json` 里的
+`"permissionSwitch": true`）后，模式标签会变成 `⇧⇥ plan` 按钮，向该会话的终端发送 Shift+Tab，
+效果和你自己按下一样：
+
+- Claude Code 会轮换权限模式；Codex 只会在 Default 和 Plan 之间切换。Codex 的权限级别
+  （Read Only / Default / Full Access）仍然在它的 `/permissions` 菜单中设置。
+- 只有当会话在本机运行（不是 Docker 或 SSH）、其终端是最前面的应用，并且是本机上该工具唯一的会话时，
+  它才是按钮；否则仅用于显示。
+- 第一次轻点时会请求 macOS 的辅助功能权限（发送按键需要）。
+- 在钩子上报新的模式之前（最多 10 秒），标签显示 `…`。
+
+如果你启动 Claude 时允许了 `bypass`，Claude 的轮换中可能会包含它；请留意标签。
+
+## Claude 缓存倒计时
+
+Claude 的一轮对话结束后，它的页面会显示 Claude 的提示缓存还能保留多久：`缓存 58m`，最后 5 分钟显示为
+琥珀色，过期后显示 `缓存已过期`。在缓存有效期内继续对话更便宜也更快。Claude 重新开始工作时会重置。
+时长在“设置 ▸ 通用”中设置（`claudeCacheMinutes`）：60 分钟（默认，Claude 账户）、5 分钟（API 密钥）、
+自定义或关闭。
+
+## Claude 动词
+
+Claude 页面在工作时显示一个动词（`✻ Clauding…`），需要你处理时显示 `✻ 询问中…`，空闲时显示该动词的
+过去式（`✻ Clauded`）。动词的来源依次为：
+
+1. `~/.claude/settings.json` 中 Claude Code 自己的 `spinnerVerbs`（如果设置了）。
+2. 否则使用在“设置 ▸ 通用”中设置的 TouchToCode 自己的动词（追加到内置动词之后，或替换它们）。
+3. 否则使用内置动词：Clauding、Working、Cooking。
+
+在设置中修改的动词会立即生效；修改 `~/.claude/settings.json` 后需要重新启动应用。
+
+## 语言
+
+应用跟随 macOS 的语言，目前支持英文和简体中文。也可以在“设置 ▸ 通用 ▸ 语言”中指定，不受 macOS 影响，
+重新启动后生效。与各工具终端一致的用词会保留原文：Claude 的动词（`Clauding…`）、Codex 的 `Working`，
+以及权限模式名称。翻译位于 `packaging/Localization/<语言>.lproj/Localizable.strings`；有一个测试会检查
+应用中的每一条文字都有中文翻译。
+
+## 隐私
+
+采集器只发送白名单中的字段：运行环境名称、钩子事件名称、会话 ID、工作目录、模型，以及工具自己的用量
+JSON。它从不发送提示词、工具输出，或账户邮箱、令牌等环境变量。应用默认只在 `127.0.0.1` 上监听。

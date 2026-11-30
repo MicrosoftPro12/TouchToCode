@@ -1,0 +1,122 @@
+/* TouchToCode — 简体中文
+   Keys are the English text. Kept in English on purpose: Claude's verbs (Clauding…) and their past
+   tense, Codex's "Working", permission mode chips, harness names, product names and file paths. */
+
+/* Touch Bar */
+"local" = "本机";
+"%dm ago" = "%d 分钟前";
+"%dh ago" = "%d 小时前";
+"%dd ago" = "%d 天前";
+"Waiting for Claude Code / Codex reports…" = "等待 Claude Code / Codex 上报…";
+"on %@" = "在 %@";
+"Context" = "上下文";
+"Session" = "会话";
+"Weekly" = "每周";
+"left" = "剩余";
+"reset" = "已重置";
+"cache %@" = "缓存 %@";
+"cache cold" = "缓存已过期";
+"Asking" = "询问中";
+"Asking…" = "询问中…";
+"Next page" = "下一页";
+"Close" = "关闭";
+
+/* Permission asks */
+"Deny" = "拒绝";
+"Allow" = "允许";
+"Terminal" = "终端";
+"Keep planning" = "继续规划";
+"Approve" = "批准";
+"Plan:" = "计划：";
+"Run:" = "运行：";
+
+/* Menu bar item */
+"Starting listener…" = "正在启动监听…";
+"Listening on %@" = "正在监听 %@";
+"Listener failed: %@" = "监听失败：%@";
+"Show on Touch Bar" = "在触控栏上显示";
+"Settings…" = "设置…";
+"Copy Claude Code Setup" = "拷贝 Claude Code 配置";
+"Copy Codex Setup" = "拷贝 Codex 配置";
+"Open ~/.touchtocode" = "打开 ~/.touchtocode";
+"Quit TouchToCode" = "退出 TouchToCode";
+
+/* Settings: tabs */
+"General" = "通用";
+"Permissions" = "权限";
+"Hooks" = "钩子";
+"Connection" = "连接";
+
+/* Settings: General */
+"Display" = "显示";
+"Usage numbers" = "用量数字";
+"Each tool's own way" = "按各工具习惯";
+"Remaining" = "剩余";
+"Used" = "已用";
+"Each tool's own: Claude shows used, Codex shows left. Yellow and red always mean running low." = "按各工具习惯：Claude 显示已用，Codex 显示剩余。黄色和红色始终表示即将用完。";
+"Language" = "语言";
+"System" = "跟随系统";
+"Takes effect after restarting TouchToCode." = "重新启动 TouchToCode 后生效。";
+"Restart TouchToCode to change the language." = "重新启动 TouchToCode 以切换语言。";
+"Cache countdown" = "缓存倒计时";
+"60 min (Claude account)" = "60 分钟（Claude 账户）";
+"5 min (API key)" = "5 分钟（API 密钥）";
+"Custom" = "自定义";
+"Off" = "关闭";
+"%lld min" = "%lld 分钟";
+"Verbs" = "动词";
+"Replace Clauding, Working, Cooking" = "替换 Clauding、Working、Cooking";
+"Save Verbs" = "保存动词";
+"Claude Code's own spinnerVerbs is set in ~/.claude/settings.json, so it's used instead." = "~/.claude/settings.json 中已设置 Claude Code 自己的 spinnerVerbs，因此会优先使用它。";
+"One per line. Empty uses the bundled verbs." = "每行一个。留空则使用内置动词。";
+"Using the bundled verbs." = "正在使用内置动词。";
+"Verbs saved." = "动词已保存。";
+"Couldn't save: %@" = "无法保存：%@";
+
+/* Settings: Permissions */
+"Permission switch (experimental)" = "权限切换（实验性）";
+"Tap the mode chip on a page to send Shift+Tab to the session's terminal: Claude Code cycles its modes, Codex toggles Default ↔ Plan. Only when the session runs on this Mac, its terminal is in front, and it's the only session of that tool." = "轻点页面上的模式标签，会向该会话的终端发送 Shift+Tab：Claude Code 会轮换模式，Codex 会在 Default 与 Plan 之间切换。仅当会话在本机运行、其终端位于最前面，且是该工具唯一的会话时可用。";
+"Off: the chip only shows the mode." = "关闭时：标签仅显示模式。";
+"Accessibility: allowed" = "辅助功能：已允许";
+"Accessibility: not allowed yet" = "辅助功能：尚未允许";
+"Open Accessibility Settings" = "打开辅助功能设置";
+
+/* Settings: Hooks */
+"Install for" = "安装范围";
+"Everywhere" = "全局";
+"One project" = "单个项目";
+"No folder chosen" = "未选择文件夹";
+"Choose Folder…" = "选择文件夹…";
+"Choose" = "选择";
+"Choose the project folder to install TouchToCode's hooks in." = "选择要安装 TouchToCode 钩子的项目文件夹。";
+"Personal to you: Claude's settings.local.json and Codex's .codex/hooks.json, both kept out of git." = "仅对你生效：Claude 的 settings.local.json 和 Codex 的 .codex/hooks.json，都不会提交到 git。";
+"Installed in %@" = "已安装在 %@";
+"Not installed · %@" = "未安装 · %@";
+"Install Hooks" = "安装钩子";
+"Remove Hooks" = "移除钩子";
+"Your own hooks stay. Each file is backed up once (.ttc-backup) before the first change." = "你自己的钩子会保留。每个文件在首次修改前会备份一次（.ttc-backup）。";
+"Choose a project folder first." = "请先选择项目文件夹。";
+"Pick Claude Code, Codex, or both." = "请选择 Claude Code、Codex 或两者。";
+" and " = " 和 ";
+"Removed from %@." = "已从 %@ 移除。";
+"Installed in %@." = "已安装在 %@。";
+"Approve the new hooks once in Codex." = "请在 Codex 中批准一次新的钩子。";
+"Restart sessions in that folder to use them." = "重新启动该文件夹中的会话以启用。";
+"ttc collector: %@" = "ttc 采集器：%@";
+"Not installed" = "未安装";
+"Installed" = "已安装";
+"Installed (older than this app's copy)" = "已安装（比本应用附带的版本旧）";
+"Install ttc" = "安装 ttc";
+"Installed ~/.touchtocode/bin/ttc." = "已安装 ~/.touchtocode/bin/ttc。";
+"This build has no bundled ttc. Run `make collectors`." = "此版本未附带 ttc。请运行 `make collectors`。";
+"Copied. Merge it into ~/.claude/settings.json." = "已拷贝。请合并到 ~/.claude/settings.json。";
+"Copied. Put it in ~/.codex/hooks.json." = "已拷贝。请放入 ~/.codex/hooks.json。";
+"For setting up by hand, e.g. in Docker or on another machine." = "用于手动配置，例如在 Docker 或其他机器上。";
+
+/* Settings: Connection */
+"Port" = "端口";
+"Token" = "令牌";
+"none" = "无";
+"Save" = "保存";
+"Saved. Restart TouchToCode to use a new port or token." = "已保存。重新启动 TouchToCode 以使用新的端口或令牌。";
+"Docker: TTC_URL=http://host.docker.internal:<port>. Remote: ssh -R <port>:127.0.0.1:<port>. Set the same token as TTC_TOKEN there. A new port or token needs a restart." = "Docker：TTC_URL=http://host.docker.internal:<port>。远程：ssh -R <port>:127.0.0.1:<port>。并在那里把相同的令牌设为 TTC_TOKEN。更改端口或令牌后需要重新启动。";

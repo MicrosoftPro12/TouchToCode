@@ -82,6 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // Development: `--bar-snapshot <png>` renders the bar 6 s after launch (use with --show).
+        if let i = args.firstIndex(of: "--bar-snapshot"), args.indices.contains(i + 1) {
+            let out = URL(fileURLWithPath: args[i + 1])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.touchBar.snapshot(to: out) }
+        }
+
         // Development: `--settings` opens the Settings window at launch.
         if args.contains("--settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showSettings() }
@@ -89,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--settings-snapshot"), args.indices.contains(i + 1) {
             let out = URL(fileURLWithPath: args[i + 1])
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.showSettings()
+                self?.openSettings(activate: false)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.settingsWindow.snapshot(to: out) }
             }
         }
@@ -123,21 +129,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let status: String
         switch serverState {
-        case .starting: status = "Starting listener…"
-        case .ready(let port): status = "Listening on \(config.host):\(port)"
-        case .failed(let msg): status = "Listener failed: \(msg)"
+        case .starting: status = L("Starting listener…")
+        case .ready(let port): status = LF("Listening on %@", "\(config.host):\(port)")
+        case .failed(let msg): status = LF("Listener failed: %@", msg)
         }
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        addItem(menu, "Show on Touch Bar", #selector(showBar))
-        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        addItem(menu, L("Show on Touch Bar"), #selector(showBar))
+        let settings = NSMenuItem(title: L("Settings…"), action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        addItem(menu, "Copy Claude Code Setup", #selector(copyClaudeSetup))
-        addItem(menu, "Copy Codex Setup", #selector(copyCodexSetup))
-        addItem(menu, "Open ~/.touchtocode", #selector(openFolder))
+        addItem(menu, L("Copy Claude Code Setup"), #selector(copyClaudeSetup))
+        addItem(menu, L("Copy Codex Setup"), #selector(copyCodexSetup))
+        addItem(menu, L("Open ~/.touchtocode"), #selector(openFolder))
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit TouchToCode", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: L("Quit TouchToCode"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
     }
 
@@ -149,14 +155,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showBar() { touchBar.present() }
 
-    @objc private func showSettings() {
+    @objc private func showSettings() { openSettings(activate: true) }
+
+    private func openSettings(activate: Bool) {
         let listening: String
         switch serverState {
-        case .ready(let port): listening = "Listening on \(config.host):\(port)"
-        case .starting: listening = "Starting listener…"
-        case .failed(let msg): listening = "Listener failed: \(msg)"
+        case .ready(let port): listening = LF("Listening on %@", "\(config.host):\(port)")
+        case .starting: listening = L("Starting listener…")
+        case .failed(let msg): listening = LF("Listener failed: %@", msg)
         }
-        settingsWindow.show(listening: listening,
+        settingsWindow.show(listening: listening, activate: activate,
                             onApply: { [weak self] c in self?.touchBar.apply(c) },
                             copyClaude: { [weak self] in self?.copyClaudeSetup() },
                             copyCodex: { [weak self] in self?.copyCodexSetup() })
