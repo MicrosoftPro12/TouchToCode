@@ -1,11 +1,18 @@
-# TouchToCode (v0)
+# TouchToCode
+
+> **Unpolished and experimental.** A side project, built quickly and tested lightly. Expect rough
+> edges, missing pieces, and changes without notice. It uses a private macOS API for the Touch Bar
+> and reads undocumented data from Claude Code and Codex, so an update to either can break it.
+> Use it at your own risk, and keep your tools' own permission prompts as the safety net.
 
 Claude Code and Codex usage on the MacBook Pro Touch Bar: context %, and the 5-hour and weekly
 limits with reset countdowns, for every place the tools run (this Mac, Docker, SSH hosts).
+It can also answer permission prompts from the bar.
 
-Status: the Touch Bar app, the HTTP listener, the `ttc` collector and permission asks work, tested
-with mock data in Xcode's Touch Bar simulator. There's no installer yet: set things up by hand
-(below).
+Status: works with real Claude Code sessions and with mock data in Xcode's Touch Bar simulator.
+Codex is tested with mock data only, and it hasn't been tried on a physical Touch Bar yet.
+
+Not affiliated with or endorsed by Anthropic or OpenAI. Claude Code and Codex are their products.
 
 ## Requirements
 
@@ -51,6 +58,18 @@ It also picks when values turn yellow or red:
 Restart the app after changing it.
 
 No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
+
+## Releases
+
+GitHub Actions (`.github/workflows/build.yml`) tests and builds the universal app on every push to
+`main` and every pull request; the zipped app is attached to each run. Pushing a version tag
+publishes a GitHub Release with `TouchToCode-<version>.zip` and its SHA-256:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Locally, `make zip VERSION=0.2.0` builds the same zip in `build/`.
 
 ## Settings
 

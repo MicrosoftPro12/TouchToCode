@@ -1,0 +1,85 @@
+# Build and test on every push to main and every pull request; publish a GitHub Release for
+# version tags (v0.2.0 → TouchToCode-0.2.0.zip + .sha256). Public repo: macOS runners are free.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test
+        run: make test
+
+      - name: Build universal app and zip
+        run: make zip VERSION="${{ steps.version.outputs.version }}"
+
+      - name: Check architectures and minimum macOS
+        run: |
+          bin=build/TouchToCode.app/Contents/MacOS/TouchToCode
+          lipo -archs "$bin"
+          for arch in x86_64 arm64; do
+            minos=$(vtool -arch "$arch" -show-build "$bin" | awk '/minos/ {print $2}')
+            echo "$arch minos $minos"
+            [ "$minos" = "12.0" ] || { echo "::error::$arch minimum macOS is $minos, expected 12.0"; exit 1; }
+          done
+          test -x build/TouchToCode.app/Contents/Resources/ttc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TouchToCode-${{ steps.version.outputs.version }}
+          path: |
+            build/TouchToCode-*.zip
+            build/TouchToCode-*.zip.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # only this job may create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "TouchToCode ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --notes "Universal app for macOS 12+ (Intel and Apple Silicon). It's ad-hoc signed: the first time, right-click TouchToCode.app ▸ Open, or run xattr -dr com.apple.quarantine TouchToCode.app."
