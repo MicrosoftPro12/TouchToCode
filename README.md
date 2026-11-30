@@ -7,6 +7,15 @@ Status: the Touch Bar app, the HTTP listener, the `ttc` collector and permission
 with mock data in Xcode's Touch Bar simulator. There's no installer yet: set things up by hand
 (below).
 
+## Requirements
+
+- Runs on macOS 12 Monterey or later (Intel or Apple Silicon). The Touch Bar needs a 2016–2020
+  MacBook Pro; elsewhere, use Xcode's Touch Bar simulator.
+- Building needs Xcode 15 or later (Swift 5.9), which covers Ventura.
+- A build copied from another Mac is ad-hoc signed, so macOS blocks it the first time: right-click
+  the app ▸ Open, or run `xattr -dr com.apple.quarantine TouchToCode.app`. Accessibility (for the
+  permission switch) has to be granted again on each Mac and after each rebuild.
+
 ## Build and run
 
 ```sh
