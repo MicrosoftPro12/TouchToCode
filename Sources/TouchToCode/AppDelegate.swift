@@ -5,7 +5,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let config = AppConfig.load()
     private let store = Store()
     private lazy var server = HTTPServer(config: config.serverConfig)
-    private lazy var touchBar = TouchBarController(store: store, usageDisplay: config.usageDisplay)
+    private lazy var touchBar = TouchBarController(store: store, usageDisplay: config.usageDisplay,
+                                                       permissionSwitch: config.permissionSwitch,
+                                                       cacheTTL: config.claudeCacheMinutes * 60)
     private var statusItem: NSStatusItem?
     private var serverState: HTTPServer.State = .starting
     private var tick: Timer?

@@ -52,7 +52,7 @@ final class ParserTests: XCTestCase {
             return Parser.update(from: try Envelope.decode(envelope(kind: "status", agent: agent, payload: payload)))
         }
         XCTAssertEqual(try activity("claude", "UserPromptSubmit").activity, .working)
-        XCTAssertEqual(try activity("claude", "Notification").activity, .needsInput)
+        XCTAssertNil(try activity("claude", "Notification").activity)   // untyped: no change (see NotificationAndEndTests)
         XCTAssertEqual(try activity("claude", "Stop").activity, .idle)
         XCTAssertEqual(try activity("codex", "PermissionRequest").activity, .needsInput)
         XCTAssertEqual(try activity("codex", "Interrupt").activity, .idle)
@@ -315,10 +315,12 @@ final class LevelRuleTests: XCTestCase {
         XCTAssertEqual(LevelRule.claude.level(used: 90), .critical)
     }
 
-    func testCodexRuleHasNoYellow() {
+    func testCodexRuleRedBelowFifteen() {
         XCTAssertEqual(LevelRule.codex.level(used: 80), .normal)     // 20% left
-        XCTAssertEqual(LevelRule.codex.level(used: 81), .critical)   // 19% left
-        XCTAssertEqual(LevelRule.codex.level(used: 75), .normal)
+        XCTAssertEqual(LevelRule.codex.level(used: 84), .normal)     // 16% left
+        XCTAssertEqual(LevelRule.codex.level(used: 85), .warning)    // 15% left: yellow
+        XCTAssertEqual(LevelRule.codex.level(used: 85.3), .warning)  // shows as 15%
+        XCTAssertEqual(LevelRule.codex.level(used: 86), .critical)   // 14% left: red
     }
 
     func testRemainingRule() {
@@ -393,5 +395,109 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(Shimmer.pulse(elapsed: 1), 1, accuracy: 1e-9)      // white at the midpoint
         XCTAssertEqual(Shimmer.pulse(elapsed: 2), 0, accuracy: 1e-9)      // back to gray
         XCTAssertEqual(Shimmer.color(intensity: Shimmer.pulse(elapsed: 0)).r, 128)
+    }
+}
+
+final class PermissionSwitchTests: XCTestCase {
+    func testLabels() {
+        XCTAssertEqual(PermissionModeLabel.label("acceptEdits")?.text, "edits")
+        XCTAssertEqual(PermissionModeLabel.label("plan")?.risky, false)
+        XCTAssertEqual(PermissionModeLabel.label("bypassPermissions"), .init(text: "bypass", risky: true))
+        XCTAssertNil(PermissionModeLabel.label(""))
+        XCTAssertNil(PermissionModeLabel.label(nil))
+    }
+
+    func testHookModeAndTerminalReachTheSession() throws {
+        let env = try Envelope.decode(Data(#"{"v":1,"kind":"status","agent":"claude","origin":"mac","harness":{"entrypoint":"cli","term":"iTerm.app"},"payload":{"hook_event_name":"UserPromptSubmit","session_id":"s","permission_mode":"plan"}}"#.utf8))
+        let store = Store()
+        store.apply(env)
+        let s = store.sources[SourceKey(agent: .claude, origin: "mac")]!.sessions["s"]!
+        XCTAssertEqual(s.permissionMode, "plan")
+        XCTAssertEqual(s.harness?.terminalBundleID, "com.googlecode.iterm2")
+        // host_app (the launching app's bundle id) wins over TERM_PROGRAM.
+        let h = HarnessDetector.detect(agent: .claude, fields: ["host_app": "com.mitchellh.ghostty", "term": "iTerm.app"])
+        XCTAssertEqual(h.terminalBundleID, "com.mitchellh.ghostty")
+    }
+
+    private func source(sessions: Int, container: Bool = false, terminal: String? = "com.apple.Terminal") -> SourceState {
+        var src = SourceState(key: SourceKey(agent: .codex, origin: "mac"), now: Date())
+        for i in 0..<sessions {
+            var s = SessionState(id: "s\(i)", now: Date())
+            s.harness = Harness(id: "codex.cli", label: "Terminal", inContainer: container, terminalBundleID: terminal)
+            src.sessions[s.id] = s
+        }
+        return src
+    }
+
+    func testSwitchOnlyWhenUnambiguous() {
+        let one = source(sessions: 1)
+        XCTAssertNil(PermissionSwitch.check(enabled: true, source: one, isLocal: true, frontmostBundleID: "com.apple.Terminal"))
+        XCTAssertEqual(PermissionSwitch.check(enabled: false, source: one, isLocal: true, frontmostBundleID: "com.apple.Terminal"), .disabled)
+        XCTAssertEqual(PermissionSwitch.check(enabled: true, source: one, isLocal: false, frontmostBundleID: "com.apple.Terminal"), .notLocal)
+        XCTAssertEqual(PermissionSwitch.check(enabled: true, source: source(sessions: 1, container: true), isLocal: true,
+                                              frontmostBundleID: "com.apple.Terminal"), .notLocal)
+        XCTAssertEqual(PermissionSwitch.check(enabled: true, source: source(sessions: 2), isLocal: true,
+                                              frontmostBundleID: "com.apple.Terminal"), .severalSessions)
+        XCTAssertEqual(PermissionSwitch.check(enabled: true, source: one, isLocal: true, frontmostBundleID: "com.apple.Safari"),
+                       .terminalNotFrontmost)
+        XCTAssertEqual(PermissionSwitch.check(enabled: true, source: source(sessions: 1, terminal: nil), isLocal: true,
+                                              frontmostBundleID: "com.apple.Terminal"), .noTerminal)
+    }
+}
+
+final class NotificationAndEndTests: XCTestCase {
+    private func status(_ payload: String) throws -> Update {
+        Parser.update(from: try Envelope.decode(Data(#"{"v":1,"kind":"status","agent":"claude","origin":"mac","payload":\#(payload)}"#.utf8)))
+    }
+
+    func testOnlyPromptNotificationsMeanAsking() throws {
+        XCTAssertEqual(try status(#"{"hook_event_name":"Notification","session_id":"s","notification_type":"permission_prompt"}"#).activity, .needsInput)
+        XCTAssertEqual(try status(#"{"hook_event_name":"Notification","session_id":"s","notification_type":"elicitation_dialog"}"#).activity, .needsInput)
+        XCTAssertNil(try status(#"{"hook_event_name":"Notification","session_id":"s","notification_type":"idle_prompt"}"#).activity)
+        XCTAssertNil(try status(#"{"hook_event_name":"Notification","session_id":"s","notification_type":""}"#).activity)
+    }
+
+    func testEndedSessionKeepsItsVerbForThePage() {
+        let store = Store(), key = SourceKey(agent: .claude, origin: "mac"), t0 = Date(timeIntervalSince1970: 9_000)
+        func send(_ a: Activity?, ends: Bool = false, _ t: Date) {
+            var u = Update(); u.sessionID = "s"; u.activity = a; u.endsSession = ends
+            store.apply(u, key: key, now: t)
+        }
+        send(.working, t0)
+        send(.idle, t0 + 1)
+        send(nil, ends: true, t0 + 2)
+        let page = PageModel.page(store.sources[key]!, now: t0 + 3, localNames: ["mac"])
+        XCTAssertEqual(page.sessionCount, 0)
+        XCTAssertEqual(page.activity, .idle)
+        XCTAssertEqual(page.sessionID, "s")
+        XCTAssertEqual(page.workingSince, t0)     // → same verb as while working, in past tense
+    }
+}
+
+final class CacheCountdownTests: XCTestCase {
+    func testStartsWhenWorkEndsAndResetsOnWork() {
+        let store = Store(), key = SourceKey(agent: .claude, origin: "mac"), t0 = Date(timeIntervalSince1970: 20_000)
+        func send(_ a: Activity, _ t: Date) { var u = Update(); u.sessionID = "s"; u.activity = a; store.apply(u, key: key, now: t) }
+        func ended() -> Date? { store.sources[key]!.sessions["s"]!.workEndedAt }
+        send(.idle, t0)
+        XCTAssertNil(ended())                 // never worked: nothing to count
+        send(.working, t0 + 10)
+        XCTAssertNil(ended())
+        send(.idle, t0 + 70)                  // turn ended
+        XCTAssertEqual(ended(), t0 + 70)
+        send(.working, t0 + 100)              // working again: reset
+        XCTAssertNil(ended())
+        send(.needsInput, t0 + 130)           // waiting on you also lets the cache age
+        XCTAssertEqual(ended(), t0 + 130)
+        send(.idle, t0 + 140)                 // still the same pause
+        XCTAssertEqual(ended(), t0 + 130)
+    }
+
+    func testStates() {
+        let end = Date(timeIntervalSince1970: 0)
+        XCTAssertNil(CacheCountdown.state(workEndedAt: nil, ttl: 3600, now: end))
+        XCTAssertEqual(CacheCountdown.state(workEndedAt: end, ttl: 3600, now: end + 120), .warm(remaining: 3480))
+        XCTAssertEqual(CacheCountdown.state(workEndedAt: end, ttl: 3600, now: end + 3600), .cold)
+        XCTAssertNil(CacheCountdown.state(workEndedAt: end, ttl: 0, now: end))   // disabled
     }
 }

@@ -15,6 +15,8 @@
 #   TTC_TOKEN    shared token, if the app's config.json sets one
 #   TTC_CHAIN_STATUSLINE  your previous Claude status line command; its output is printed
 #   TTC_ASK_TIMEOUT       seconds to wait for a Touch Bar answer before the terminal asks (default 20)
+#   TTC_HOOK_LOG          debugging: append "<time> <agent> <event> mode=<permission_mode>" per hook
+#                         to this file (event names and modes only, never prompts or commands)
 
 TTC_VERSION="0.1.0"
 TTC_URL=${TTC_URL:-http://127.0.0.1:47800}
@@ -136,10 +138,16 @@ cmd_hook() {
   input=$(cat)
   session=$(printf '%s' "$input" | field session_id)
   event=$(printf '%s' "$input" | field hook_event_name)
+  if [ -n "${TTC_HOOK_LOG:-}" ]; then
+    printf '%s %s %s mode=%s\n' "$(date +%H:%M:%S)" "$agent" "$(clean "$event")" \
+      "$(clean "$(printf '%s' "$input" | field permission_mode)")" >> "$TTC_HOOK_LOG" 2>/dev/null
+  fi
   # Hook input also carries prompts and tool output. Send only what the app uses.
-  status=$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","model":"%s"}' \
+  status=$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","model":"%s","permission_mode":"%s","notification_type":"%s"}' \
     "$(clean "$event")" "$(clean "$session")" \
-    "$(clean "$(printf '%s' "$input" | field cwd)")" "$(clean "$(printf '%s' "$input" | field model)")")
+    "$(clean "$(printf '%s' "$input" | field cwd)")" "$(clean "$(printf '%s' "$input" | field model)")" \
+    "$(clean "$(printf '%s' "$input" | field permission_mode)")" \
+    "$(clean "$(printf '%s' "$input" | field notification_type)")")
 
   case "$agent" in
     claude)

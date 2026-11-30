@@ -135,9 +135,19 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         if presentedBeforeAsk { rebuild() } else { close() }
     }
 
-    init(store: Store, usageDisplay: UsageDisplay = .agent) {
+    private let permissionSwitch: Bool
+    /// After a Shift+Tab: the mode it was sent from, until a hook reports a different one.
+    private var modeSwitchPending: [SourceKey: (at: Date, from: String?)] = [:]
+    static let modeSwitchWait: TimeInterval = 10
+
+    private let cacheTTL: TimeInterval
+
+    init(store: Store, usageDisplay: UsageDisplay = .agent, permissionSwitch: Bool = false,
+         cacheTTL: TimeInterval = CacheCountdown.defaultTTL) {
+        self.cacheTTL = cacheTTL
         self.store = store
         self.usageDisplay = usageDisplay
+        self.permissionSwitch = permissionSwitch
         super.init()
         content.orientation = .horizontal
         content.spacing = 8
@@ -468,18 +478,23 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             let more = p.sessionCount > 1 ? " (\(p.sessionCount))" : ""
             let key = p.key
             // Plain dim text, no bezel; tapping it still switches between sessions.
-            let session = BarButton(Theme.attributed([("\(name)\(more)", Theme.dim)], font: Theme.smallFont)) { [weak self] in
+            // The session's folder: reads as "Working… on my-proj".
+            let session = BarButton(Theme.attributed([("on \(name)\(more)", Theme.dim)], font: Theme.smallFont)) { [weak self] in
                 self?.store.cycleSession(for: key)
             }
             session.isBordered = false
             content.addArrangedSubview(session)
         }
+        if let chip = modeChip(p) { content.addArrangedSubview(chip) }
+        if p.key.agent == .claude, let cache = cacheLabel(p) { content.addArrangedSubview(cache) }
 
         let conv = usageDisplay.convention(for: p.key.agent)
         let rule = usageDisplay.levelRule(for: p.key.agent)
-        content.addArrangedSubview(metric("ctx", p.contextPercent, rule.level(used: p.contextPercent), conv, countdown: nil))
-        if let w = p.fiveHour { content.addArrangedSubview(metric("5h", w.percent, rule.level(used: w.percent), conv, countdown: w)) }
-        if let w = p.weekly { content.addArrangedSubview(metric("7d", w.percent, rule.level(used: w.percent), conv, countdown: w)) }
+        // Claude calls its 5-hour window the "session" limit; Codex just says 5h.
+        let fiveHourName = p.key.agent == .claude ? "Session" : "5h"
+        content.addArrangedSubview(metric("Context", p.contextPercent, rule.level(used: p.contextPercent), conv, countdown: nil))
+        if let w = p.fiveHour { content.addArrangedSubview(metric(fiveHourName, w.percent, rule.level(used: w.percent), conv, countdown: w)) }
+        if let w = p.weekly { content.addArrangedSubview(metric("Weekly", w.percent, rule.level(used: w.percent), conv, countdown: w)) }
 
         if let stale = p.staleFor {
             let l = NSTextField.barLabel()
@@ -487,6 +502,65 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             content.addArrangedSubview(l)
         }
 
+    }
+
+    /// "cache 58m": time left on Claude's prompt cache since the turn ended. Amber in the last
+    /// 5 minutes, "cache cold" once expired. Hidden while Claude works.
+    private func cacheLabel(_ p: PageContent) -> NSView? {
+        guard let state = CacheCountdown.state(workEndedAt: p.workEndedAt, ttl: cacheTTL, now: Date()) else { return nil }
+        let text: String, color: NSColor
+        switch state {
+        case .warm(let left):
+            text = "cache " + (Format.countdown(until: Date().addingTimeInterval(left), now: Date()) ?? "1m")
+            color = left <= 5 * 60 ? Theme.warning : Theme.dim
+        case .cold:
+            text = "cache cold"
+            color = NSColor(white: 0.4, alpha: 1)
+        }
+        let l = NSTextField.barLabel()
+        l.attributedStringValue = Theme.attributed([(text, color)], font: Theme.smallFont)
+        return l
+    }
+
+    /// The permission mode chip. Display-only unless the experimental permission switch is on
+    /// and Shift+Tab would reach exactly this session's terminal.
+    private func modeChip(_ p: PageContent) -> NSView? {
+        guard let label = PermissionModeLabel.label(p.permissionMode) else { return nil }
+        var text = label.text
+        if let pending = modeSwitchPending[p.key] {
+            if p.permissionMode == pending.from, Date().timeIntervalSince(pending.at) < Self.modeSwitchWait {
+                text = "…"
+            } else {
+                modeSwitchPending[p.key] = nil
+            }
+        }
+        let color = label.risky ? Theme.critical : Theme.dim
+
+        if let source = store.sources[p.key],
+           PermissionSwitch.check(enabled: permissionSwitch, source: source, isLocal: p.badge == .local,
+                                  frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) == nil {
+            let key = p.key
+            let button = BarButton(Theme.attributed([("⇧⇥ ", Theme.dim), (text, label.risky ? Theme.critical : Theme.text)],
+                                                    font: Theme.smallFont)) { [weak self] in self?.switchMode(key) }
+            return button
+        }
+        let l = NSTextField.barLabel()
+        l.attributedStringValue = Theme.attributed([(text, color)], font: Theme.smallFont)
+        return l
+    }
+
+    /// Experimental: sends Shift+Tab to the session's terminal (Claude cycles its modes, Codex
+    /// toggles Default ↔ Plan). Checks again at tap time, since the frontmost app may have changed.
+    private func switchMode(_ key: SourceKey) {
+        guard let source = store.sources[key] else { return }
+        let page = PageModel.page(source)
+        guard PermissionSwitch.check(enabled: permissionSwitch, source: source, isLocal: page.badge == .local,
+                                     frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) == nil
+        else { rebuild(); return }
+        guard KeySender.isTrusted(prompt: true) else { return }   // macOS asks for Accessibility once
+        KeySender.shiftTab()
+        modeSwitchPending[key] = (Date(), page.permissionMode)
+        rebuild()
     }
 
     /// "ctx ━━━○── 58%", "5h ━○──── 22% ⟳1h11m": label, slider-style meter, value, countdown.

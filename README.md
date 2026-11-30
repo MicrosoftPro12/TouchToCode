@@ -36,7 +36,7 @@ It also picks when values turn yellow or red:
 | Rule | Yellow | Red | Used by |
 |---|---|---|---|
 | Claude's own | 70% used | 90% used | Claude pages with `"agent"`; everything with `"used"` |
-| Codex's own | — | below 20% left | Codex pages with `"agent"` |
+| Codex's own | 15% left | below 15% left | Codex pages with `"agent"` |
 | Remaining | 20% left | 10% left | everything with `"remaining"` |
 
 Restart the app after changing it.
@@ -80,6 +80,32 @@ the bar opens with the request:
 - It uses the `PermissionRequest` hook in both tools (in the Copy Setup snippets), which runs
   before their prompt. While it waits, the terminal shows "Waiting for Touch Bar…".
 - An ask carries the command or file path being approved, so the bar can show it. Nothing is kept.
+
+## Permission mode
+
+Each page shows the session's permission mode after its name (`default`, `edits`, `plan`, `auto`;
+`bypass` and `don't ask` in red), as reported by the latest hook, so it updates at the next prompt
+or tool call. It's display-only.
+
+**Permission switch (experimental, off by default).** With `"permissionSwitch": true` in
+`~/.touchtocode/config.json`, the chip becomes a `⇧⇥ plan` button that sends Shift+Tab to the
+session's terminal, the same as pressing it yourself:
+
+- Claude Code cycles its permission modes; Codex only toggles Default ↔ Plan. Codex's permission
+  level (Read Only / Default / Full Access) stays in its `/permissions` menu.
+- It's only a button when the session runs on this Mac (not Docker or SSH), its terminal is the
+  frontmost app, and it's the only session of that tool on this Mac. Otherwise it stays display-only.
+- The first tap asks for macOS's Accessibility permission (needed to send keys).
+- The chip shows `…` until a hook reports the new mode (up to 10 s).
+
+Claude's cycle can include `bypass` if you started Claude with it allowed; watch the chip.
+
+## Claude cache countdown
+
+After a Claude turn ends, its page shows how long Claude's prompt cache stays warm: `cache 58m`,
+amber in the last 5 minutes, `cache cold` once expired. Resuming while it's warm is cheaper and
+faster. It resets when Claude starts working again. The length is `claudeCacheMinutes` in
+`~/.touchtocode/config.json`: 60 (default, Claude account), 5 (API key), or 0 to hide it.
 
 ## Claude verbs
 

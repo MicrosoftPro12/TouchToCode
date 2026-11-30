@@ -54,12 +54,16 @@ public struct Harness: Equatable, Sendable {
     public var label: String       // e.g. "Terminal", "Desktop", "VS Code"
     public var inContainer: Bool
     public var overSSH: Bool
+    /// The app hosting the session: `__CFBundleIdentifier`, else from `TERM_PROGRAM`.
+    public var terminalBundleID: String?
 
-    public init(id: String, label: String, inContainer: Bool = false, overSSH: Bool = false) {
+    public init(id: String, label: String, inContainer: Bool = false, overSSH: Bool = false,
+                terminalBundleID: String? = nil) {
         self.id = id
         self.label = label
         self.inContainer = inContainer
         self.overSSH = overSSH
+        self.terminalBundleID = terminalBundleID
     }
 }
 
@@ -70,10 +74,14 @@ public struct SessionState: Sendable {
     public var contextPercent: Double?
     public var contextWindow: Int?
     public var harness: Harness?
+    /// As reported by the latest hook: default, acceptEdits, plan, auto, dontAsk, bypassPermissions…
+    public var permissionMode: String?
     public var activity: Activity = .idle
     public var activitySince: Date
     /// Start of the latest working stretch. Picks the verb, which stays for the idle label after.
     public var workingSince: Date?
+    /// When the session last stopped working (its last request). Starts the cache countdown.
+    public var workEndedAt: Date?
     public var lastSeen: Date
 
     public init(id: String, now: Date) {
@@ -89,6 +97,11 @@ public struct SessionState: Sendable {
     }
 }
 
+public struct EndedSession: Equatable, Sendable {
+    public let id: String
+    public let workingSince: Date
+}
+
 public struct SourceState: Sendable {
     public let key: SourceKey
     public var sessions: [String: SessionState] = [:]
@@ -98,6 +111,8 @@ public struct SourceState: Sendable {
     public var lastSeen: Date
     /// The session the page shows. Defaults to the most recently active one.
     public var pinnedSessionID: String?
+    /// The last session that ended after working, so the page can still say "Worked".
+    public var lastEnded: EndedSession?
 
     public init(key: SourceKey, now: Date) {
         self.key = key

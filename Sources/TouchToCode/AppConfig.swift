@@ -13,6 +13,12 @@ struct AppConfig {
     var token: String?
     /// "agent" (default), "remaining" or "used".
     var usageDisplay: UsageDisplay = .agent
+    /// "permissionSwitch": true — experimental: tap the mode chip to send Shift+Tab to the
+    /// session's terminal (Claude cycles modes, Codex toggles Default ↔ Plan). Needs Accessibility.
+    var permissionSwitch = false
+    /// "claudeCacheMinutes": how long Claude's prompt cache lasts after a turn (60 with a Claude
+    /// account, 5 with an API key). 0 hides the countdown.
+    var claudeCacheMinutes: Double = 60
 
     static func load() -> AppConfig {
         var c = AppConfig()
@@ -22,9 +28,12 @@ struct AppConfig {
             if let p = obj["port"] as? Int, (1...65535).contains(p) { c.port = UInt16(p) }
             if let t = obj["token"] as? String, !t.isEmpty { c.token = t }
             c.usageDisplay = UsageDisplay(setting: obj["usageDisplay"])
+            c.permissionSwitch = (obj["permissionSwitch"] as? Bool) ?? false
+            if let m = obj["claudeCacheMinutes"] as? Double, m >= 0 { c.claudeCacheMinutes = m }
         }
         if let env = ProcessInfo.processInfo.environment["TTC_PORT"], let p = UInt16(env) { c.port = p }
         if let env = ProcessInfo.processInfo.environment["TTC_USAGE_DISPLAY"] { c.usageDisplay = UsageDisplay(setting: env) }
+        if let env = ProcessInfo.processInfo.environment["TTC_PERMISSION_SWITCH"] { c.permissionSwitch = env == "1" }
         return c
     }
 

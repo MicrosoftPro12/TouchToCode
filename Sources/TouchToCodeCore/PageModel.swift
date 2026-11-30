@@ -38,6 +38,9 @@ public struct PageContent: Sendable {
     public let activity: Activity
     public let workingSince: Date?      // start of the latest working stretch (keeps the verb stable)
     public let sessionID: String?
+    public let permissionMode: String?
+    /// When the current session stopped working; nil while it works.
+    public let workEndedAt: Date?
     public let staleFor: TimeInterval?  // set when the data is older than the stale threshold
 }
 
@@ -96,8 +99,11 @@ public enum PageModel {
             fiveHour: source.fiveHour.map { display($0, now: now) },
             weekly: source.weekly.map { display($0, now: now) },
             activity: session?.activity ?? .idle,
-            workingSince: session?.workingSince,
-            sessionID: session?.id,
+            // With no session left, the last one that worked still names the verb ("Worked").
+            workingSince: session?.workingSince ?? (session == nil ? source.lastEnded?.workingSince : nil),
+            sessionID: session?.id ?? source.lastEnded?.id,
+            permissionMode: session?.permissionMode,
+            workEndedAt: session?.workEndedAt,
             staleFor: age >= staleAfter ? age : nil
         )
     }
@@ -219,7 +225,7 @@ public enum UsageDisplay: String, Sendable {
 
 /// When a value turns yellow (warning) or red (critical). Always judged from the used percentage.
 ///   claude    — Claude Code's own: yellow from 70% used, red from 90% used
-///   codex     — Codex's own: no yellow, red below 20% left
+///   codex     — Codex's own: red below 15% left (15% itself is yellow, the last warning)
 ///   remaining — yellow at 20% left or less, red at 10% left or less
 public enum LevelRule: Sendable {
     case claude, codex, remaining
@@ -229,7 +235,10 @@ public enum LevelRule: Sendable {
         let left = 100 - u
         switch self {
         case .claude: return u >= 90 ? .critical : (u >= 70 ? .warning : .normal)
-        case .codex: return left < 20 ? .critical : .normal
+        case .codex:
+            // Judged on the whole number shown, so "15% left" is yellow and "14% left" red.
+            let shown = left.rounded()
+            return shown < 15 ? .critical : (shown == 15 ? .warning : .normal)
         case .remaining: return left <= 10 ? .critical : (left <= 20 ? .warning : .normal)
         }
     }
@@ -247,4 +256,22 @@ extension UsageDisplay {
 
     /// The Control Strip mixes sources; it uses the rule that matches how it shows numbers.
     public var controlStripRule: LevelRule { self == .remaining ? .remaining : .claude }
+}
+
+/// Claude Code's prompt cache: kept for a while after the last request (1 hour with a Claude
+/// account, 5 minutes with an API key). Resuming before it expires is cheaper and faster.
+public enum CacheCountdown {
+    public static let defaultTTL: TimeInterval = 60 * 60
+
+    public enum State: Equatable, Sendable {
+        case warm(remaining: TimeInterval)
+        case cold
+    }
+
+    /// nil while working (or before the first turn ends): nothing to count down.
+    public static func state(workEndedAt: Date?, ttl: TimeInterval, now: Date) -> State? {
+        guard let ended = workEndedAt, ttl > 0 else { return nil }
+        let left = ended.addingTimeInterval(ttl).timeIntervalSince(now)
+        return left > 0 ? .warm(remaining: left) : .cold
+    }
 }

@@ -10,6 +10,7 @@ public struct Update {
     public var fiveHour: LimitWindow?
     public var weekly: LimitWindow?
     public var activity: Activity?
+    public var permissionMode: String?
     public var endsSession = false
     public var harness: Harness?
 
@@ -113,13 +114,21 @@ public enum Parser {
         u.sessionID = JSON.string(p["session_id"])
         u.cwd = JSON.string(p["cwd"])
         u.model = JSON.string(p["model"])
+        u.permissionMode = JSON.string(p["permission_mode"])
         switch JSON.string(p["hook_event_name"]) {
         case "UserPromptSubmit", "PostToolUse", "PreToolUse":
             u.activity = .working
         case "Stop", "Interrupt", "SessionStart":
             u.activity = .idle
-        case "Notification", "PermissionRequest":
+        case "PermissionRequest":
             u.activity = .needsInput
+        case "Notification":
+            // Only a permission prompt or a question dialog means "Asking". Claude also notifies
+            // when it has been idle for a while ("idle_prompt"), which changes nothing.
+            switch JSON.string(p["notification_type"]) {
+            case "permission_prompt", "elicitation_dialog": u.activity = .needsInput
+            default: break
+            }
         case "SessionEnd":
             u.endsSession = true
         default:
@@ -163,7 +172,8 @@ public enum HarnessDetector {
             default: (id, label) = ("codex.unknown", "?")
             }
         }
-        return Harness(id: id, label: label, inContainer: container, overSSH: ssh)
+        let bundle = JSON.string(f["host_app"]) ?? TerminalApps.bundleID(termProgram: JSON.string(f["term"]))
+        return Harness(id: id, label: label, inContainer: container, overSSH: ssh, terminalBundleID: bundle)
     }
 
     static func termLabel(_ term: String?) -> String? {

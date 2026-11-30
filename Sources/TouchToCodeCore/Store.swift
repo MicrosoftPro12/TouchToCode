@@ -38,6 +38,9 @@ public final class Store {
 
         if let id = u.sessionID {
             if u.endsSession {
+                if let since = source.sessions[id]?.workingSince {
+                    source.lastEnded = EndedSession(id: id, workingSince: since)
+                }
                 source.sessions[id] = nil
                 if source.pinnedSessionID == id { source.pinnedSessionID = nil }
             } else {
@@ -45,6 +48,7 @@ public final class Store {
                 s.lastSeen = now
                 if let v = u.cwd { s.cwd = v }
                 if let v = u.model { s.model = v }
+                if let v = u.permissionMode { s.permissionMode = v }
                 if let v = u.contextPercent { s.contextPercent = v }
                 if let v = u.contextWindow { s.contextWindow = v }
                 if let v = u.harness, v.id.hasSuffix(".unknown") == false || s.harness == nil { s.harness = v }
@@ -52,6 +56,8 @@ public final class Store {
                     // A new stretch (and verb) starts only from idle; coming back from
                     // "needs input" continues the same one.
                     if a == .working, s.activity == .idle || s.workingSince == nil { s.workingSince = now }
+                    if s.activity == .working, a != .working { s.workEndedAt = now }   // turn ended or paused
+                    if a == .working { s.workEndedAt = nil }
                     s.activity = a
                     s.activitySince = now
                 }

@@ -41,8 +41,8 @@ codex_report() { # ORIGIN SESSION HARNESS TOKENS PRIMARY P_RESET SECONDARY S_RES
     "$4" "$5" "$6" "$7" "$8")"
 }
 
-status() { # AGENT ORIGIN SESSION HARNESS EVENT CWD
-  env_ status "$1" "$2" "$3" "$4" "$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s"}' "$5" "$3" "$6")"
+status() { # AGENT ORIGIN SESSION HARNESS EVENT CWD [PERMISSION_MODE]
+  env_ status "$1" "$2" "$3" "$4" "$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","permission_mode":"%s"}' "$5" "$3" "$6" "${7:-default}")"
 }
 
 H_CLAUDE='{"entrypoint":"cli","term":"Apple_Terminal","container":false,"ssh":false}'
@@ -53,11 +53,11 @@ H_CODEX_SSH='{"originator":"codex_cli_rs","source":"cli","term":"","container":f
 case "${1:-demo}" in
   demo)
     post "$(claude_report "$HOST" mock-c1 "$H_CLAUDE" 58 22 $((NOW + 4320)) 41 $((NOW + 3 * 86400)) /Users/me/my-proj)"
-    post "$(status claude "$HOST" mock-c1 "$H_CLAUDE" UserPromptSubmit /Users/me/my-proj)"
+    post "$(status claude "$HOST" mock-c1 "$H_CLAUDE" UserPromptSubmit /Users/me/my-proj plan)"
     post "$(codex_report "$HOST" mock-x1 "$H_CODEX" 60290 30 $((NOW + 7200)) 75 $((NOW + 2 * 86400)))"
     post "$(status codex "$HOST" mock-x1 "$H_CODEX" UserPromptSubmit /Users/me/api)"
     post "$(codex_report devbox mock-x2 "$H_CODEX_SSH" 190000 64 $((NOW + 1500)) 92 $((NOW + 86400 + 3600)))"
-    post "$(status codex devbox mock-x2 "$H_CODEX_SSH" PermissionRequest /home/me/svc)"
+    post "$(status codex devbox mock-x2 "$H_CODEX_SSH" PermissionRequest /home/me/svc bypassPermissions)"
     post "$(claude_report sandbox mock-c2 "$H_CLAUDE_DOCKER" 12 80 $((NOW - 60)) 35 $((NOW + 5 * 86400)) /work/app)"
     post "$(status claude sandbox mock-c2 "$H_CLAUDE_DOCKER" Stop /work/app)"
     ;;
