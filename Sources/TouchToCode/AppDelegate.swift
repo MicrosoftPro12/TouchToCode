@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         desktop.model.onAnswer = { [weak self] d in self?.touchBar.answerCurrentAsk(d) }
         touchBar.onAsksChanged = { [weak self] a, n in self?.desktop.asksChanged(current: a, count: n) }
         touchBar.onShowDesktop = { [weak self] in self?.desktop.open() }
-        HotKey.register(config.desktopShortcut) { [weak self] in self?.desktop.toggle() }
+        HotKeys.set(.toggle, config.shortcuts.toggle, press: { [weak self] in self?.desktop.toggle() })
 
         // Countdowns and staleness once a second; pruning every 30 s.
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -204,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             onApply: { [weak self] c in
                                 self?.touchBar.apply(c)
                                 self?.desktop.apply(c)
-                                HotKey.register(c.desktopShortcut) { self?.desktop.toggle() }
+                                HotKeys.set(.toggle, c.shortcuts.toggle, press: { self?.desktop.toggle() })
                             },
                             copyClaude: { [weak self] in self?.copyClaudeSetup() },
                             copyCodex: { [weak self] in self?.copyCodexSetup() })

@@ -661,3 +661,29 @@ final class LocalizationTests: XCTestCase {
         XCTAssertGreaterThan(used.count, 80)
     }
 }
+
+final class KeyShortcutTests: XCTestCase {
+    func testRoundTripAndDisplay() {
+        let s = KeyShortcut(keyCode: 36, control: true, option: true, label: "⏎")
+        XCTAssertEqual(s.display, "⌃⌥⏎")
+        XCTAssertTrue(s.hasModifier)
+        XCTAssertEqual(KeyShortcut(json: s.json), s)
+        XCTAssertFalse(KeyShortcut.returnKey.hasModifier)
+        XCTAssertEqual(KeyShortcut(json: ["key": 53])?.label, "Esc")
+        XCTAssertNil(KeyShortcut(json: ["mods": ["ctrl"]]))
+    }
+
+    func testDefaultsAndConfig() {
+        let d = DesktopShortcuts()
+        XCTAssertEqual(d.approve, .returnKey)
+        XCTAssertEqual(d.deny, .escape)
+        XCTAssertEqual(d.hide, .escape)
+        XCTAssertEqual(d.approveHoldSeconds, 5)
+        let c = DesktopShortcuts(config: ["shortcuts": ["deny": NSNull(), "approve": ["key": 36, "mods": ["cmd"]]],
+                                          "approveHoldSeconds": 2.6])
+        XCTAssertNil(c.deny)                                  // null → None
+        XCTAssertEqual(c.hide, .escape)                        // missing → default
+        XCTAssertEqual(c.approve?.command, true)
+        XCTAssertEqual(c.approveHoldSeconds, 3)                // snapped to 0/3/5
+    }
+}

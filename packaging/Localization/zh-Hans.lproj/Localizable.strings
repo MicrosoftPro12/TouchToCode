@@ -132,3 +132,18 @@
 "Reset Position" = "重置位置";
 "The window will open at the top-right again." = "窗口将重新在右上角打开。";
 "A floating window that mirrors the Touch Bar. Open it from the menu bar icon (right-click for the menu), the shortcut, or the Touch Bar; close it from its ✕." = "一个与触控栏内容一致的浮动窗口。可从菜单栏图标（右键打开菜单）、快捷键或触控栏打开；用窗口上的 ✕ 关闭。";
+
+/* Shortcuts */
+"Shortcuts" = "快捷键";
+"Show/hide window" = "显示/隐藏窗口";
+"Approve" = "批准";
+"Hide window" = "隐藏窗口";
+"Hold to approve" = "按住以批准";
+"Instant" = "立即";
+"%d s" = "%d 秒";
+"Press keys…" = "请按键…";
+"Default" = "默认";
+"None" = "无";
+"Hold %@ for %d s to approve" = "按住 %@ %d 秒以批准";
+"Press %@ to approve" = "按 %@ 以批准";
+"Plain keys work while the window is focused (click it). Shortcuts with ⌘, ⌃ or ⌥ also work anywhere while an ask is showing. Show/hide works anywhere." = "普通按键仅在窗口获得焦点时有效（先点按窗口）。带 ⌘、⌃ 或 ⌥ 的快捷键在显示权限请求时任何地方都有效。显示/隐藏在任何地方都有效。";

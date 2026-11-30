@@ -73,12 +73,15 @@ translucent panel (Liquid Glass on macOS 26+), top-right by default:
 - A permission ask grows the window to show the request with Deny / Terminal / Allow, and jumps to
   the asking session. If the window was closed, it appears from a small ✻ bubble and goes away
   again after you answer.
-- Settings ▸ Desktop: opacity, shortcut, reset position.
+- Keys (set your own, with combinations, in Settings ▸ Desktop): hold **Return** 5 s to approve (instant /
+  3 s / 5 s), **Esc** to deny, or to hide the window when nothing is asking. Plain keys need the window
+  focused; shortcuts with ⌘/⌃/⌥ also work anywhere while an ask is showing.
+- Settings ▸ Desktop: opacity, shortcuts, hold time, reset position.
 
 ## Releases
 
-GitHub Actions (`.github/workflows/build.yml`) tests and builds the universal app on every push to
-`main` and every pull request; the zipped app is attached to each run. Pushing a version tag
+GitHub Actions (`.github/workflows/build.yml`) tests and builds the universal app for version tags,
+pull requests, and on demand (Actions ▸ Build ▸ Run workflow); the zipped app is attached to each run. Pushing a version tag
 publishes a GitHub Release with `TouchToCode-<version>.zip` and its SHA-256:
 
 ```sh

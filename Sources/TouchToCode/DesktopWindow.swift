@@ -16,6 +16,8 @@ final class DesktopModel: ObservableObject {
     @Published var askArmed = false
     @Published var bubble = false
     @Published var verb: String?
+    @Published var holdProgress: Double = 0
+    @Published var approveHint: String?
     var usageDisplay: UsageDisplay = .agent
     var cacheTTL: TimeInterval = CacheCountdown.defaultTTL
 
@@ -180,6 +182,11 @@ struct DesktopView: View {
                 Button(a.kind == .plan ? L("Approve") : L("Allow")) { m.onAnswer(.allow) }
             }
             .disabled(!m.askArmed)
+            if m.holdProgress > 0 {
+                ProgressView(value: m.holdProgress).tint(.green)
+            } else if let hint = m.approveHint {
+                Text(hint).font(.caption2).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -239,7 +246,7 @@ struct VisualEffectBackground: NSViewRepresentable {
 /// Floats above everything, on every Space and over full-screen apps. It never activates the app;
 /// it only takes key focus when clicked, so ← → Esc work then and typing elsewhere is never captured.
 final class DesktopPanel: NSPanel {
-    var onKey: (UInt16) -> Bool = { _ in false }
+    var onKey: (NSEvent, Bool) -> Bool = { _, _ in false }   // (event, isDown) → handled
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 80),
@@ -260,7 +267,11 @@ final class DesktopPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
-        if !onKey(event.keyCode) { super.keyDown(with: event) }
+        if !onKey(event, true) { super.keyDown(with: event) }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if !onKey(event, false) { super.keyUp(with: event) }
     }
 }
 
@@ -279,6 +290,9 @@ final class DesktopController: NSObject, NSWindowDelegate {
     private var animating = false
     private var opacity: CGFloat = 0.95
     private var claudeVerbs: [String] = TouchBarController.loadVerbs()
+    private var shortcuts = DesktopShortcuts()
+    private var holdStart: Date?
+    private var holdTimer: Timer?
     var isOpen: Bool { panel.isVisible }
 
     init(store: Store) {
@@ -286,7 +300,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
         super.init()
         panel.contentView = host
         panel.delegate = self
-        panel.onKey = { [weak self] code in self?.handleKey(code) ?? false }
+        panel.onKey = { [weak self] e, down in self?.handleKey(e, down: down) ?? false }
         model.onLeft = { [weak self] in self?.leftTapped() }
         model.onNext = { [weak self] in self?.step(1) }
         model.onOpen = { [weak self] k in self?.key = k; self?.model.showingOverview = false; self?.refresh() }
@@ -296,6 +310,8 @@ final class DesktopController: NSObject, NSWindowDelegate {
         model.usageDisplay = config.usageDisplay
         model.cacheTTL = config.claudeCacheMinutes * 60
         opacity = CGFloat(config.desktopOpacity)
+        shortcuts = config.shortcuts
+        updateHint()
         claudeVerbs = TouchBarController.loadVerbs()
         if isOpen && !animating { panel.alphaValue = opacity }
         refresh()
@@ -352,6 +368,17 @@ final class DesktopController: NSObject, NSWindowDelegate {
 
     func asksChanged(current: AskRequest?, count: Int) {
         let previous = model.ask
+        if current == nil { cancelHold(); HotKeys.clear(.approve); HotKeys.clear(.deny) }
+        else if previous == nil {
+            if let a = shortcuts.approve, a.hasModifier {
+                HotKeys.set(.approve, a, press: { [weak self] in self?.startHold() },
+                            release: { [weak self] in self?.cancelHold() })
+            }
+            if let d = shortcuts.deny, d.hasModifier {
+                HotKeys.set(.deny, d, press: { [weak self] in self?.answer(.deny) })
+            }
+        }
+        if previous?.id != current?.id { cancelHold() }
         model.ask = current
         model.askCount = count
         if let current, previous?.id != current.id {
@@ -409,15 +436,68 @@ final class DesktopController: NSObject, NSWindowDelegate {
         refresh()
     }
 
-    private func handleKey(_ code: UInt16) -> Bool {
-        switch code {
+    private static func matches(_ e: NSEvent, _ s: KeyShortcut?) -> Bool {
+        guard let s, e.keyCode == s.keyCode else { return false }
+        let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        return f.contains(.command) == s.command && f.contains(.control) == s.control
+            && f.contains(.option) == s.option && f.contains(.shift) == s.shift
+    }
+
+    /// Keys while the window has focus: approve (held), deny, hide, ← →.
+    private func handleKey(_ e: NSEvent, down: Bool) -> Bool {
+        if model.ask != nil {
+            if Self.matches(e, shortcuts.approve) {
+                if down { if !e.isARepeat { startHold() } } else { cancelHold() }
+                return true
+            }
+            if down, Self.matches(e, shortcuts.deny) { answer(.deny); return true }
+        } else if down, Self.matches(e, shortcuts.hide) {
+            close(); return true
+        }
+        guard down else { return false }
+        switch e.keyCode {
         case 123: step(-1); return true                    // ←
         case 124: step(1); return true                     // →
-        case 53:                                           // Esc: Overview, then give focus back
-            if model.showingOverview { panel.resignKey() } else { model.showingOverview = true; refresh() }
-            return true
         default: return false
         }
+    }
+
+    // MARK: Hold to approve
+
+    private func answer(_ d: AskDecision) {
+        guard model.ask != nil, model.askArmed else { return }
+        cancelHold()
+        model.onAnswer(d)
+    }
+
+    /// Approve after holding for `approveHoldSeconds` (0 = at once); letting go early cancels.
+    private func startHold() {
+        guard model.ask != nil, model.askArmed, holdStart == nil else { return }
+        let seconds = shortcuts.approveHoldSeconds
+        guard seconds > 0 else { answer(.allow); return }
+        holdStart = Date()
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self, let start = self.holdStart else { return }
+            let p = Date().timeIntervalSince(start) / seconds
+            self.model.holdProgress = min(p, 1)
+            if p >= 1 { self.answer(.allow) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        holdTimer = t
+    }
+
+    private func cancelHold() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        holdStart = nil
+        model.holdProgress = 0
+    }
+
+    private func updateHint() {
+        guard let a = shortcuts.approve else { model.approveHint = nil; return }
+        model.approveHint = shortcuts.approveHoldSeconds > 0
+            ? LF("Hold %@ for %d s to approve", a.display, Int(shortcuts.approveHoldSeconds))
+            : LF("Press %@ to approve", a.display)
     }
 
     // MARK: Geometry (anchored at the top-right corner, which is remembered)
@@ -472,45 +552,52 @@ final class DesktopController: NSObject, NSWindowDelegate {
     }
 }
 
-// MARK: - Global shortcut
+// MARK: - Global shortcuts
 
-/// A system-wide shortcut via Carbon's RegisterEventHotKey (no Accessibility permission needed).
-final class HotKey {
-    enum Preset: String, CaseIterable {
-        case off, ctrlOptSpace = "ctrl-opt-space", ctrlOptT = "ctrl-opt-t"
-        var title: String {
-            switch self {
-            case .off: return L("Off")
-            case .ctrlOptSpace: return "⌃⌥Space"
-            case .ctrlOptT: return "⌃⌥T"
-            }
-        }
-        var key: (code: UInt32, mods: UInt32)? {
-            switch self {
-            case .off: return nil
-            case .ctrlOptSpace: return (UInt32(kVK_Space), UInt32(controlKey | optionKey))
-            case .ctrlOptT: return (UInt32(kVK_ANSI_T), UInt32(controlKey | optionKey))
-            }
-        }
+/// System-wide shortcuts via Carbon's RegisterEventHotKey (no Accessibility permission needed).
+/// Each slot has a press and an optional release handler, so held keys can be timed.
+enum HotKeys {
+    enum Slot: UInt32 { case toggle = 1, approve = 2, deny = 3 }
+
+    private struct Entry { var ref: EventHotKeyRef?; var press: () -> Void; var release: (() -> Void)? }
+    private static var entries: [UInt32: Entry] = [:]
+    private static var installed = false
+
+    static func set(_ slot: Slot, _ shortcut: KeyShortcut?, press: @escaping () -> Void, release: (() -> Void)? = nil) {
+        clear(slot)
+        guard let shortcut else { return }
+        install()
+        var mods: UInt32 = 0
+        if shortcut.command { mods |= UInt32(cmdKey) }
+        if shortcut.control { mods |= UInt32(controlKey) }
+        if shortcut.option { mods |= UInt32(optionKey) }
+        if shortcut.shift { mods |= UInt32(shiftKey) }
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: OSType(0x54544344), id: slot.rawValue)   // "TTCD"
+        RegisterEventHotKey(UInt32(shortcut.keyCode), mods, id, GetApplicationEventTarget(), 0, &ref)
+        entries[slot.rawValue] = Entry(ref: ref, press: press, release: release)
     }
 
-    private static var action: (() -> Void)?
-    private static var installed = false
-    private static var ref: EventHotKeyRef?
+    static func clear(_ slot: Slot) {
+        if let ref = entries[slot.rawValue]?.ref { UnregisterEventHotKey(ref) }
+        entries[slot.rawValue] = nil
+    }
 
-    static func register(_ preset: Preset, action: @escaping () -> Void) {
-        if let ref { UnregisterEventHotKey(ref); self.ref = nil }
-        self.action = action
-        guard let key = preset.key else { return }
-        if !installed {
-            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-                DispatchQueue.main.async { HotKey.action?() }
-                return noErr
-            }, 1, &spec, nil, nil)
-            installed = true
-        }
-        let id = EventHotKeyID(signature: OSType(0x54544344), id: 1)   // "TTCD"
-        RegisterEventHotKey(key.code, key.mods, id, GetApplicationEventTarget(), 0, &ref)
+    private static func install() {
+        guard !installed else { return }
+        installed = true
+        var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                     EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            DispatchQueue.main.async {
+                guard let e = HotKeys.entries[id.id] else { return }
+                if pressed { e.press() } else { e.release?() }
+            }
+            return noErr
+        }, 2, &specs, nil, nil)
     }
 }

@@ -30,7 +30,11 @@ final class SettingsModel: ObservableObject {
     @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
     @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
     @Published var desktopOpacity: Double { didSet { save(["desktopOpacity": desktopOpacity]) } }
-    @Published var desktopShortcut: HotKey.Preset { didSet { save(["desktopShortcut": desktopShortcut.rawValue]) } }
+    @Published var shortcuts: DesktopShortcuts {
+        didSet {
+            save(["shortcuts": shortcuts.json, "approveHoldSeconds": shortcuts.approveHoldSeconds, "desktopShortcut": nil])
+        }
+    }
     @Published var verbsReplace: Bool
     @Published var verbsText: String
     @Published var port: String
@@ -117,7 +121,7 @@ final class SettingsModel: ObservableObject {
         usageDisplay = c.usageDisplay
         language = c.language
         desktopOpacity = c.desktopOpacity
-        desktopShortcut = c.desktopShortcut
+        shortcuts = c.shortcuts
         permissionSwitch = c.permissionSwitch
         switch c.claudeCacheMinutes {
         case 60: cacheChoice = .account
@@ -304,10 +308,23 @@ struct SettingsView: View {
                 Slider(value: $model.desktopOpacity, in: 0.4...1)
                 Text(verbatim: "\(Int((model.desktopOpacity * 100).rounded()))%").frame(width: 44, alignment: .trailing)
             }
-            Picker("Show/hide shortcut", selection: $model.desktopShortcut) {
-                ForEach(HotKey.Preset.allCases, id: \.self) { Text($0.title).tag($0) }
+            Divider()
+            Text("Shortcuts").font(.headline)
+            shortcutRow("Show/hide window", \.toggle, KeyShortcut.ctrlOptSpace)
+            shortcutRow("Approve", \.approve, KeyShortcut.returnKey)
+            shortcutRow("Deny", \.deny, KeyShortcut.escape)
+            shortcutRow("Hide window", \.hide, KeyShortcut.escape)
+            HStack {
+                Text("Hold to approve")
+                Slider(value: Binding(
+                    get: { Double(DesktopShortcuts.holdChoices.firstIndex(of: model.shortcuts.approveHoldSeconds) ?? 2) },
+                    set: { model.shortcuts.approveHoldSeconds = DesktopShortcuts.holdChoices[Int($0.rounded())] }),
+                       in: 0...2, step: 1)
+                    .frame(width: 140)
+                Text(model.shortcuts.approveHoldSeconds == 0 ? L("Instant") : LF("%d s", Int(model.shortcuts.approveHoldSeconds)))
+                    .frame(width: 60, alignment: .leading)
             }
-            .frame(width: 320)
+            hint("Plain keys work while the window is focused (click it). Shortcuts with ⌘, ⌃ or ⌥ also work anywhere while an ask is showing. Show/hide works anywhere.")
             HStack {
                 Button("Reset Position") {
                     DesktopController.resetPosition()
@@ -315,6 +332,16 @@ struct SettingsView: View {
                 }
                 Spacer()
             }
+        }
+    }
+
+    private func shortcutRow(_ title: LocalizedStringKey, _ path: WritableKeyPath<DesktopShortcuts, KeyShortcut?>,
+                             _ fallback: KeyShortcut) -> some View {
+        HStack {
+            Text(title).frame(width: 150, alignment: .leading)
+            ShortcutRecorder(shortcut: Binding(get: { model.shortcuts[keyPath: path] },
+                                               set: { model.shortcuts[keyPath: path] = $0 }),
+                             fallback: fallback)
         }
     }
 
@@ -536,5 +563,44 @@ final class SettingsTabsController: NSTabViewController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             window.animator().setFrame(frame, display: true)
         }
+    }
+}
+
+/// Records a key combination: click, press the keys. "Default" and "None" beside it.
+struct ShortcutRecorder: View {
+    @Binding var shortcut: KeyShortcut?
+    let fallback: KeyShortcut
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(recording ? L("Press keys…") : (shortcut?.display ?? L("None"))) {
+                recording ? stop() : start()
+            }
+            .frame(minWidth: 120)
+            Button(L("Default")) { stop(); shortcut = fallback }
+            Button(L("None")) { stop(); shortcut = nil }
+        }
+        .onDisappear { stop() }
+    }
+
+    private func start() {
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let label = KeyShortcut.name(forKeyCode: e.keyCode)
+                ?? e.charactersIgnoringModifiers?.uppercased() ?? "#\(e.keyCode)"
+            shortcut = KeyShortcut(keyCode: e.keyCode, command: f.contains(.command), control: f.contains(.control),
+                                   option: f.contains(.option), shift: f.contains(.shift), label: label)
+            stop()
+            return nil   // swallow the key
+        }
+    }
+
+    private func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recording = false
     }
 }
