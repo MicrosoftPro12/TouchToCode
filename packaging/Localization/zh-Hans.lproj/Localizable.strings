@@ -147,3 +147,30 @@
 "Hold %@ for %d s to approve" = "按住 %@ %d 秒以批准";
 "Press %@ to approve" = "按 %@ 以批准";
 "Plain keys work while the window is focused (click it). Shortcuts with ⌘, ⌃ or ⌥ also work anywhere while an ask is showing. Show/hide works anywhere." = "普通按键仅在窗口获得焦点时有效（先点按窗口）。带 ⌘、⌃ 或 ⌥ 的快捷键在显示权限请求时任何地方都有效。显示/隐藏在任何地方都有效。";
+
+/* Remote machines */
+"Remote" = "远程";
+"Machines you reach over SSH. Set Up copies ttc there and installs the hooks; the app keeps a tunnel open so they report back. It uses your SSH keys and ~/.ssh/config; no password is stored or asked." = "通过 SSH 访问的机器。“设置”会把 ttc 拷贝过去并安装钩子；应用会保持一条隧道，让它们把数据传回来。使用你的 SSH 密钥和 ~/.ssh/config，不会存储或询问密码。";
+"No machines yet." = "还没有机器。";
+"Host from ~/.ssh/config, or user@host" = "~/.ssh/config 中的主机，或 user@host";
+"SSH Hosts" = "SSH 主机";
+"Add" = "添加";
+"Connect" = "连接";
+"Set Up" = "设置";
+"Remove" = "移除";
+"Forget this machine" = "移除这台机器";
+"Not connected" = "未连接";
+"Connecting…" = "正在连接…";
+"Connected" = "已连接";
+"Disconnected: %@" = "已断开：%@";
+"Reading %@" = "读取 %@";
+"%@ on the remote isn't valid JSON, so it was left unchanged." = "远程的 %@ 不是有效的 JSON，因此未作更改。";
+"Backing up %@" = "备份 %@";
+"Writing %@" = "写入 %@";
+"Copying ttc" = "拷贝 ttc";
+"Set up: %@." = "已设置：%@。";
+"Removing ttc" = "移除 ttc";
+"Removed the hooks and ttc from this machine." = "已从这台机器移除钩子和 ttc。";
+"Working…" = "处理中…";
+"The remote port is in use. Pick another port and Set Up again." = "远程端口已被占用。请换一个端口后重新设置。";
+"ssh exited (%d)" = "ssh 已退出（%d）";

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var serverState: HTTPServer.State = .starting
     private let settingsWindow = SettingsWindowController()
     private lazy var desktop = DesktopController(store: store)
+    private lazy var remotes = RemoteManager(localPort: Int(config.port))
     private var statusMenu = NSMenu()
     private var tick: Timer?
     private var ticks = 0
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         desktop.model.onAnswer = { [weak self] d in self?.touchBar.answerCurrentAsk(d) }
         touchBar.onAsksChanged = { [weak self] a, n in self?.desktop.asksChanged(current: a, count: n) }
         touchBar.onShowDesktop = { [weak self] in self?.desktop.open() }
+        remotes.startAll()
         HotKeys.set(.toggle, config.shortcuts.toggle, press: { [weak self] in self?.desktop.toggle() })
 
         // Countdowns and staleness once a second; pruning every 30 s.
@@ -126,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         touchBar.uninstall()
+        remotes.stopAll()
         server.stop()
     }
 
@@ -200,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .starting: listening = L("Starting listener…")
         case .failed(let msg): listening = LF("Listener failed: %@", msg)
         }
-        settingsWindow.show(listening: listening, activate: activate,
+        settingsWindow.show(listening: listening, activate: activate, remotes: remotes,
                             onApply: { [weak self] c in
                                 self?.touchBar.apply(c)
                                 self?.desktop.apply(c)

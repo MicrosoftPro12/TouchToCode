@@ -226,13 +226,15 @@ enum TtcInstaller {
 /// One Settings pane. The window shows them as toolbar tabs and fits itself to each one.
 struct SettingsView: View {
     enum Pane: Int, CaseIterable {
-        case general, desktop, permissions, hooks, connection
-        var title: String { ["General", "Desktop", "Permissions", "Hooks", "Connection"][rawValue] }
+        case general, desktop, permissions, hooks, remote, connection
+        var title: String { ["General", "Desktop", "Permissions", "Hooks", "Remote", "Connection"][rawValue] }
         /// Standard SF Symbols, as in other Mac settings windows.
-        var symbol: String { ["gearshape", "macwindow", "hand.raised", "link", "network"][rawValue] }
+        var symbol: String { ["gearshape", "macwindow", "hand.raised", "link", "server.rack", "network"][rawValue] }
     }
 
     @ObservedObject var model: SettingsModel
+    @ObservedObject var remotes: RemoteManager
+    @State private var newHost = ""
     let pane: Pane
     let copyClaude: () -> Void
     let copyCodex: () -> Void
@@ -244,6 +246,7 @@ struct SettingsView: View {
             case .desktop: desktop
             case .permissions: permissions
             case .hooks: hooks
+            case .remote: remote
             case .connection: connection
             }
             if !model.note.isEmpty {
@@ -410,6 +413,72 @@ struct SettingsView: View {
         }
     }
 
+    private var remote: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            hint("Machines you reach over SSH. Set Up copies ttc there and installs the hooks; the app keeps a tunnel open so they report back. It uses your SSH keys and ~/.ssh/config; no password is stored or asked.")
+            if remotes.machines.isEmpty {
+                Text("No machines yet.").foregroundColor(.secondary)
+            }
+            ForEach(remotes.machines.indices, id: \.self) { i in
+                remoteRow(i)
+                Divider()
+            }
+            HStack {
+                TextField(L("Host from ~/.ssh/config, or user@host"), text: $newHost).frame(width: 260)
+                Menu(L("SSH Hosts")) {
+                    ForEach(RemoteManager.sshConfigHosts(), id: \.self) { h in Button(h) { newHost = h } }
+                }
+                .frame(width: 110)
+                Button("Add") {
+                    let h = newHost.trimmingCharacters(in: .whitespaces)
+                    guard !h.isEmpty, !remotes.machines.contains(where: { $0.host == h }) else { return }
+                    remotes.machines.append(RemoteMachine(host: h))
+                    newHost = ""
+                }
+            }
+        }
+    }
+
+    private func remoteRow(_ i: Int) -> some View {
+        let m = remotes.machines[i]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: "🌐 \(m.name)").font(.headline)
+                Text(m.host).foregroundColor(.secondary)
+                Spacer()
+                Text(tunnelText(remotes.tunnels[m.host] ?? .off)).font(.caption)
+                    .foregroundColor(remotes.tunnels[m.host] == .connected ? .green : .secondary)
+            }
+            HStack {
+                Toggle("Claude Code", isOn: $remotes.machines[i].claude)
+                Toggle("Codex", isOn: $remotes.machines[i].codex)
+                Toggle(isOn: Binding(get: { remotes.machines[i].enabled }, set: { on in
+                    remotes.machines[i].enabled = on
+                    on ? remotes.startTunnel(remotes.machines[i]) : remotes.stopTunnel(m.host)
+                })) { Text("Connect") }
+                Spacer()
+                Button("Set Up") { remotes.setUp(remotes.machines[i]) }
+                Button("Remove") { remotes.remove(remotes.machines[i]) }
+                Button {
+                    remotes.stopTunnel(m.host)
+                    remotes.machines.remove(at: i)
+                } label: { Image(systemName: "trash") }
+                .help(L("Forget this machine"))
+            }
+            .disabled(remotes.busy.contains(m.host))
+            if let note = remotes.notes[m.host] { hintText(note) }
+        }
+    }
+
+    private func tunnelText(_ s: RemoteManager.TunnelState) -> String {
+        switch s {
+        case .off: return L("Not connected")
+        case .connecting: return L("Connecting…")
+        case .connected: return L("Connected")
+        case .failed(let why): return LF("Disconnected: %@", why)
+        }
+    }
+
     private var connection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.listening).foregroundColor(.secondary)
@@ -454,14 +523,14 @@ final class SettingsWindowController {
 
     /// `activate: false` (development snapshots) shows the window without taking keyboard focus,
     /// so typing in other apps can't land in it.
-    func show(listening: String, activate: Bool = true, onApply: @escaping (AppConfig) -> Void,
+    func show(listening: String, activate: Bool = true, remotes: RemoteManager, onApply: @escaping (AppConfig) -> Void,
               copyClaude: @escaping () -> Void, copyCodex: @escaping () -> Void) {
         if window == nil {
             let model = SettingsModel(listening: listening, onApply: onApply)
             let tabs = SettingsTabsController()
             tabs.tabStyle = .toolbar
             for pane in SettingsView.Pane.allCases {
-                let host = NSHostingController(rootView: SettingsView(model: model, pane: pane,
+                let host = NSHostingController(rootView: SettingsView(model: model, remotes: remotes, pane: pane,
                                                                       copyClaude: copyClaude, copyCodex: copyCodex))
                 if #available(macOS 13.0, *) {
                     host.sizingOptions = .preferredContentSize   // follows content changes too

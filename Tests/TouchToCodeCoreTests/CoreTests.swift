@@ -687,3 +687,40 @@ final class KeyShortcutTests: XCTestCase {
         XCTAssertEqual(c.approveHoldSeconds, 3)                // snapped to 0/3/5
     }
 }
+
+final class RemoteTests: XCTestCase {
+    func testSSHConfigHosts() {
+        let text = """
+        Host devbox build-01
+          HostName 10.0.0.5
+        # Host commented
+        Host *.internal !bad
+        Host=gpu-a
+        host devbox
+        """
+        XCTAssertEqual(SSHConfig.hosts(in: text), ["devbox", "build-01", "gpu-a"])
+    }
+
+    func testMachineDefaultsAndJSON() {
+        let m = RemoteMachine(host: "me@build-01.example.com")
+        XCTAssertEqual(m.name, "build-01")
+        XCTAssertEqual(RemoteMachine(json: m.json), m)
+        XCTAssertEqual(RemoteMachine.list(from: ["remotes": [["host": "devbox", "port": 47801], ["nope": 1]]]).map(\.port), [47801])
+        XCTAssertTrue(m.ttcCommand.contains(HookInstaller.marker))
+        XCTAssertTrue(m.ttcCommand.hasPrefix("TTC_ORIGIN='build-01' TTC_URL=http://127.0.0.1:47800 "))
+    }
+
+    func testRemoteInstallUsesInlineSettings() {
+        let m = RemoteMachine(host: "devbox")
+        let s = HookInstaller.install(into: [:], tool: .claude, ttcPath: m.ttcCommand)
+        let stop = ((s["hooks"] as! [String: Any])["Stop"] as! [Any])[0]
+        XCTAssertTrue(HookInstaller.isOurs(stop))
+        XCTAssertEqual((s["statusLine"] as? [String: Any])?["command"] as? String, m.ttcCommand + " statusline")
+    }
+
+    func testShellSnippets() {
+        XCTAssertEqual(Shell.quote("it's"), #"'it'\''s'"#)
+        XCTAssertEqual(Shell.writeFile("~/.touchtocode/bin/ttc", mode: "755"),
+                       "mkdir -p ~/.touchtocode/bin && cat > ~/.touchtocode/bin/ttc.ttc-new && chmod 755 ~/.touchtocode/bin/ttc.ttc-new && mv ~/.touchtocode/bin/ttc.ttc-new ~/.touchtocode/bin/ttc")
+    }
+}
