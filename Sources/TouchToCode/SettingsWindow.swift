@@ -1,0 +1,478 @@
+import AppKit
+import SwiftUI
+import TouchToCodeCore
+
+/// Everything in ~/.touchtocode/config.json, editable without touching the file.
+/// Changes are saved at once (text fields on Return or "Save") and applied to the bar live;
+/// only the port needs a restart.
+final class SettingsModel: ObservableObject {
+    enum CacheChoice: String, CaseIterable, Identifiable {
+        case account, apiKey, custom, off
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .account: return "60 min (Claude account)"
+            case .apiKey: return "5 min (API key)"
+            case .custom: return "Custom"
+            case .off: return "Off"
+            }
+        }
+    }
+
+    @Published var usageDisplay: UsageDisplay { didSet { save(["usageDisplay": usageDisplay.rawValue]) } }
+    @Published var permissionSwitch: Bool { didSet { save(["permissionSwitch": permissionSwitch]) } }
+    @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
+    @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
+    @Published var verbsReplace: Bool
+    @Published var verbsText: String
+    @Published var port: String
+    @Published var token: String
+
+    @Published var accessibilityGranted = KeySender.isTrusted(prompt: false)
+    @Published var claudeOverridesVerbs = false
+    @Published var ttcStatus = ""
+    @Published var note = ""
+    /// Selected tab (development: TTC_SETTINGS_TAB picks the first one shown).
+    @Published var tab = Int(ProcessInfo.processInfo.environment["TTC_SETTINGS_TAB"] ?? "") ?? 0
+    let listening: String
+
+    // Hook install
+    @Published var hooksForProject = false { didSet { refreshHookStatus() } }
+    @Published var projectFolder: URL? { didSet { refreshHookStatus() } }
+    @Published var hookClaude = true
+    @Published var hookCodex = true
+    @Published var claudeHookStatus = ""
+    @Published var codexHookStatus = ""
+    private let home = FileManager.default.homeDirectoryForCurrentUser
+
+    private var scope: HookFiles.Scope? {
+        if !hooksForProject { return .everywhere }
+        return projectFolder.map { .project($0) }
+    }
+
+    func refreshHookStatus() {
+        guard let scope else { claudeHookStatus = ""; codexHookStatus = ""; return }
+        func status(_ t: HookInstaller.Tool) -> String {
+            let file = HookFiles.file(for: t, scope: scope, home: home).path.replacingOccurrences(of: home.path, with: "~")
+            return (HookFiles.isInstalled(t, scope: scope, home: home) ? "Installed in " : "Not installed · ") + file
+        }
+        claudeHookStatus = status(.claude)
+        codexHookStatus = status(.codex)
+    }
+
+    func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose the project folder to install TouchToCode's hooks in."
+        if panel.runModal() == .OK, let url = panel.url { projectFolder = url }
+    }
+
+    func applyHooks(remove: Bool) {
+        guard let scope else { note = "Choose a project folder first."; return }
+        let tools = [hookClaude ? HookInstaller.Tool.claude : nil, hookCodex ? .codex : nil].compactMap { $0 }
+        guard !tools.isEmpty else { note = "Pick Claude Code, Codex, or both."; return }
+        do {
+            if !remove, TtcInstaller.status() == "Not installed" { try TtcInstaller.install() }
+            var changed: [String] = []
+            for t in tools {
+                let url = try HookFiles.apply(t, scope: scope, home: home, ttcPath: TtcInstaller.installed.path, remove: remove)
+                changed.append(url.path.replacingOccurrences(of: home.path, with: "~"))
+            }
+            if remove {
+                note = "Removed from " + changed.joined(separator: " and ") + "."
+            } else {
+                var n = "Installed in " + changed.joined(separator: " and ") + "."
+                if tools.contains(.codex) { n += " Approve the new hooks once in Codex." }
+                if hooksForProject { n += " Restart sessions in that folder to use them." }
+                note = n
+            }
+        } catch {
+            note = error.localizedDescription
+        }
+        refreshStatus()
+        refreshHookStatus()
+    }
+
+    private var loading = true
+    private let onApply: (AppConfig) -> Void
+
+    init(listening: String, onApply: @escaping (AppConfig) -> Void) {
+        self.listening = listening
+        self.onApply = onApply
+        let c = AppConfig.load()
+        let raw = (try? Data(contentsOf: AppConfig.file))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        usageDisplay = c.usageDisplay
+        permissionSwitch = c.permissionSwitch
+        switch c.claudeCacheMinutes {
+        case 60: cacheChoice = .account
+        case 5: cacheChoice = .apiKey
+        case 0: cacheChoice = .off
+        default: cacheChoice = .custom
+        }
+        customMinutes = max(1, Int(c.claudeCacheMinutes == 0 ? 60 : c.claudeCacheMinutes))
+        let sv = raw["spinnerVerbs"] as? [String: Any]
+        verbsReplace = (sv?["mode"] as? String) == "replace"
+        verbsText = ((sv?["verbs"] as? [Any])?.compactMap { $0 as? String } ?? []).joined(separator: "\n")
+        port = String(c.port)
+        token = c.token ?? ""
+        loading = false
+        refreshStatus()
+    }
+
+    /// Re-reads things that change outside the app: Accessibility, Claude's own verbs, ttc.
+    func refreshStatus() {
+        accessibilityGranted = KeySender.isTrusted(prompt: false)
+        let claude = (try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude/settings.json")))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        claudeOverridesVerbs = ClaudeIndicator.verbs(claudeSettings: claude) != ClaudeIndicator.bundledVerbs
+        ttcStatus = TtcInstaller.status()
+        refreshHookStatus()
+    }
+
+    func saveVerbs() {
+        let verbs = ConfigFile.parseVerbs(verbsText)
+        save(["spinnerVerbs": verbs.isEmpty ? nil : ["mode": verbsReplace ? "replace" : "append", "verbs": verbs]])
+        note = verbs.isEmpty ? "Using the bundled verbs." : "Verbs saved."
+    }
+
+    func saveConnection() {
+        var updates: [String: Any?] = ["token": token.isEmpty ? nil : token]
+        if let p = UInt16(port), p > 0 { updates["port"] = Int(p) }
+        save(updates)
+        note = "Saved. Restart TouchToCode to use a new port or token."
+    }
+
+    private func saveCache() {
+        switch cacheChoice {
+        case .account: save(["claudeCacheMinutes": 60])
+        case .apiKey: save(["claudeCacheMinutes": 5])
+        case .off: save(["claudeCacheMinutes": 0])
+        case .custom: save(["claudeCacheMinutes": max(1, customMinutes)])
+        }
+    }
+
+    private func save(_ updates: [String: Any?]) {
+        guard !loading else { return }
+        do {
+            try ConfigFile.save(updates, to: AppConfig.file)
+            onApply(AppConfig.load())
+        } catch {
+            note = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Installs the copy of `ttc` bundled in the app to ~/.touchtocode/bin/ttc.
+enum TtcInstaller {
+    static var bundled: URL? { Bundle.main.url(forResource: "ttc", withExtension: nil) }
+    static var installed: URL { AppConfig.binDirectory.appendingPathComponent("ttc") }
+
+    static func status() -> String {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: installed.path) else { return "Not installed" }
+        if let b = bundled, let a = try? Data(contentsOf: b), let i = try? Data(contentsOf: installed), a != i {
+            return "Installed (older than this app's copy)"
+        }
+        return "Installed"
+    }
+
+    static func install() throws {
+        guard let source = bundled else {
+            throw NSError(domain: "TouchToCode", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "This build has no bundled ttc. Run `make collectors`."])
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: AppConfig.binDirectory, withIntermediateDirectories: true)
+        let tmp = AppConfig.binDirectory.appendingPathComponent(".ttc.new")
+        try? fm.removeItem(at: tmp)
+        try fm.copyItem(at: source, to: tmp)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        _ = try fm.replaceItemAt(installed, withItemAt: tmp)
+    }
+}
+
+/// One Settings pane. The window shows them as toolbar tabs and fits itself to each one.
+struct SettingsView: View {
+    enum Pane: Int, CaseIterable {
+        case general, permissions, hooks, connection
+        var title: String { ["General", "Permissions", "Hooks", "Connection"][rawValue] }
+        /// Standard SF Symbols, as in other Mac settings windows.
+        var symbol: String { ["gearshape", "hand.raised", "link", "network"][rawValue] }
+    }
+
+    @ObservedObject var model: SettingsModel
+    let pane: Pane
+    let copyClaude: () -> Void
+    let copyCodex: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch pane {
+            case .general: general
+            case .permissions: permissions
+            case .hooks: hooks
+            case .connection: connection
+            }
+            if !model.note.isEmpty {
+                Divider()
+                Text(model.note).font(.callout).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .frame(width: 500, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { model.refreshStatus() }
+    }
+
+    // MARK: Tabs
+
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            section("Display") {
+                Picker("Usage numbers", selection: $model.usageDisplay) {
+                    Text("Each tool's own way").tag(UsageDisplay.agent)
+                    Text("Remaining").tag(UsageDisplay.remaining)
+                    Text("Used").tag(UsageDisplay.used)
+                }
+                hint("Each tool's own: Claude shows used, Codex shows left. Yellow and red always mean running low.")
+            }
+            section("Claude") {
+                Picker("Cache countdown", selection: $model.cacheChoice) {
+                    ForEach(SettingsModel.CacheChoice.allCases) { Text($0.title).tag($0) }
+                }
+                if model.cacheChoice == .custom {
+                    Stepper("\(model.customMinutes) min", value: $model.customMinutes, in: 1...240)
+                }
+                Text("Verbs")
+                TextEditor(text: $model.verbsText)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(height: 64)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+                HStack {
+                    Toggle("Replace Clauding, Working, Cooking", isOn: $model.verbsReplace)
+                    Spacer()
+                    Button("Save Verbs") { model.saveVerbs() }
+                }
+                if model.claudeOverridesVerbs {
+                    hint("Claude Code's own spinnerVerbs is set in ~/.claude/settings.json, so it's used instead.")
+                } else {
+                    hint("One per line. Empty uses the bundled verbs.")
+                }
+            }
+        }
+    }
+
+    private var permissions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Permission switch (experimental)", isOn: $model.permissionSwitch)
+            hint("Tap the mode chip on a page to send Shift+Tab to the session's terminal: Claude Code cycles its modes, Codex toggles Default ↔ Plan. Only when the session runs on this Mac, its terminal is in front, and it's the only session of that tool.")
+            hint("Off: the chip only shows the mode.")
+            if model.permissionSwitch {
+                HStack {
+                    Text(model.accessibilityGranted ? "Accessibility: allowed" : "Accessibility: not allowed yet")
+                        .foregroundColor(model.accessibilityGranted ? .green : .orange)
+                    Spacer()
+                    Button("Open Accessibility Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                    }
+                }
+            }
+        }
+    }
+
+    private var hooks: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Install for", selection: $model.hooksForProject) {
+                Text("Everywhere").tag(false)
+                Text("One project").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 320)
+            if model.hooksForProject {
+                HStack {
+                    Text(model.projectFolder?.path.replacingOccurrences(
+                            of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~") ?? "No folder chosen")
+                        .foregroundColor(model.projectFolder == nil ? .secondary : .primary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Choose Folder…") { model.chooseProjectFolder() }
+                }
+                hint("Personal to you: Claude's settings.local.json and Codex's .codex/hooks.json, both kept out of git.")
+            }
+            Toggle("Claude Code", isOn: $model.hookClaude)
+            if !model.claudeHookStatus.isEmpty { hint(model.claudeHookStatus) }
+            Toggle("Codex", isOn: $model.hookCodex)
+            if !model.codexHookStatus.isEmpty { hint(model.codexHookStatus) }
+            HStack {
+                Button("Install Hooks") { model.applyHooks(remove: false) }
+                Button("Remove Hooks") { model.applyHooks(remove: true) }
+                Spacer()
+            }
+            hint("Your own hooks stay. Each file is backed up once (.ttc-backup) before the first change.")
+            Divider()
+            HStack {
+                Text("ttc collector: \(model.ttcStatus)")
+                Spacer()
+                Button("Install ttc") {
+                    do { try TtcInstaller.install(); model.note = "Installed ~/.touchtocode/bin/ttc." }
+                    catch { model.note = error.localizedDescription }
+                    model.refreshStatus()
+                }
+            }
+            HStack {
+                Button("Copy Claude Code Setup") { copyClaude(); model.note = "Copied. Merge it into ~/.claude/settings.json." }
+                Button("Copy Codex Setup") { copyCodex(); model.note = "Copied. Put it in ~/.codex/hooks.json." }
+            }
+            hint("For setting up by hand, e.g. in Docker or on another machine.")
+        }
+    }
+
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.listening).foregroundColor(.secondary)
+            HStack {
+                Text("Port")
+                TextField("47800", text: $model.port).frame(width: 80)
+                Text("Token").padding(.leading, 12)
+                SecureField("none", text: $model.token).frame(width: 160)
+                Spacer()
+                Button("Save") { model.saveConnection() }
+            }
+            hint("Docker: TTC_URL=http://host.docker.internal:<port>. Remote: ssh -R <port>:127.0.0.1:<port>. Set the same token as TTC_TOKEN there. A new port or token needs a restart.")
+        }
+    }
+
+    // MARK: Helpers
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            content()
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The Settings window: toolbar tabs with system icons. Each tab's pane reports its own size,
+/// and the window resizes to fit the selected one.
+final class SettingsWindowController {
+    private var window: NSWindow?
+    private var model: SettingsModel?
+    private var tabs: NSTabViewController?
+
+    func show(listening: String, onApply: @escaping (AppConfig) -> Void,
+              copyClaude: @escaping () -> Void, copyCodex: @escaping () -> Void) {
+        if window == nil {
+            let model = SettingsModel(listening: listening, onApply: onApply)
+            let tabs = SettingsTabsController()
+            tabs.tabStyle = .toolbar
+            for pane in SettingsView.Pane.allCases {
+                let host = NSHostingController(rootView: SettingsView(model: model, pane: pane,
+                                                                      copyClaude: copyClaude, copyCodex: copyCodex))
+                if #available(macOS 13.0, *) {
+                    host.sizingOptions = .preferredContentSize   // follows content changes too
+                } else {
+                    host.preferredContentSize = host.view.fittingSize
+                }
+                let item = NSTabViewItem(viewController: host)
+                item.label = pane.title
+                item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+                tabs.addTabViewItem(item)
+            }
+            tabs.selectedTabViewItemIndex = min(max(model.tab, 0), SettingsView.Pane.allCases.count - 1)
+            let w = NSWindow(contentViewController: tabs)
+            w.styleMask = [.titled, .closable]
+            w.title = tabs.tabViewItems[tabs.selectedTabViewItemIndex].label
+            w.isReleasedWhenClosed = false
+            w.center()
+            window = w
+            self.model = model
+            self.tabs = tabs
+        }
+        model?.refreshStatus()
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        if ProcessInfo.processInfo.environment["TTC_RESIZE_TEST"] != nil { resizeTest() }
+    }
+
+    /// Development: switches tabs by itself and logs the window height every 15 ms, to check that
+    /// the resize is animated rather than instant.
+    private func resizeTest() {
+        guard let tabs, let window else { return }
+        func sample(_ label: String, _ n: Int) {
+            for i in 0..<n {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.015) {
+                    NSLog("TouchToCode resize %@ t=%03dms h=%.0f", label, i * 15, window.frame.height)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            tabs.selectedTabViewItemIndex = 3; sample("to-connection", 24)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            tabs.selectedTabViewItemIndex = 2; sample("to-hooks", 24)
+        }
+    }
+
+    /// Development: writes the window (toolbar included) to a PNG, for checking the layout.
+    func snapshot(to url: URL) {
+        guard let window, let frameView = window.contentView?.superview else { return }
+        frameView.layoutSubtreeIfNeeded()
+        guard let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else { return }
+        frameView.cacheDisplay(in: frameView.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Toolbar tabs whose window glides to each tab's height (top edge fixed) instead of jumping,
+/// and keeps the title on the selected tab's name, like other Mac settings windows.
+final class SettingsTabsController: NSTabViewController {
+    static let resizeDuration: TimeInterval = 0.22
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        transitionOptions = [.crossfade, .allowUserInteraction]
+    }
+
+    override func tabView(_ tabView: NSTabView, willSelect item: NSTabViewItem?) {
+        super.tabView(tabView, willSelect: item)
+        if let vc = item?.viewController { animateWindow(toFit: vc) }
+    }
+
+    override func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: item)
+        if let label = item?.label { view.window?.title = label }
+    }
+
+    /// A pane's content changed size (e.g. the project folder row appeared): glide to it too,
+    /// instead of the default instant resize.
+    override func preferredContentSizeDidChange(for viewController: NSViewController) {
+        guard viewController == tabViewItems[selectedTabViewItemIndex].viewController else { return }
+        animateWindow(toFit: viewController)
+    }
+
+    private func animateWindow(toFit vc: NSViewController) {
+        guard let window = view.window else { return }
+        var size = vc.preferredContentSize
+        if size.height <= 0 { size = vc.view.fittingSize }
+        let target = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+        var frame = window.frame
+        guard abs(frame.height - target.height) > 0.5 || abs(frame.width - target.width) > 0.5 else { return }
+        frame.origin.y += frame.height - target.height      // keep the top edge where it is
+        frame.size = target
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Self.resizeDuration
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            window.animator().setFrame(frame, display: true)
+        }
+    }
+}

@@ -501,3 +501,125 @@ final class CacheCountdownTests: XCTestCase {
         XCTAssertNil(CacheCountdown.state(workEndedAt: end, ttl: 0, now: end))   // disabled
     }
 }
+
+final class ConfigFileTests: XCTestCase {
+    private func obj(_ d: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:] }
+
+    func testMergeKeepsUnknownKeysAndRemovesNil() {
+        let existing = Data(#"{"port":47801,"custom":"keep me","token":"t"}"#.utf8)
+        let out = obj(ConfigFile.merged(existing: existing, updates: ["usageDisplay": "remaining", "token": nil]))
+        XCTAssertEqual(out["custom"] as? String, "keep me")
+        XCTAssertEqual(out["port"] as? Int, 47801)
+        XCTAssertEqual(out["usageDisplay"] as? String, "remaining")
+        XCTAssertNil(out["token"])
+    }
+
+    func testInvalidOrMissingFileStartsFresh() {
+        XCTAssertEqual(obj(ConfigFile.merged(existing: Data("not json".utf8), updates: ["a": 1]))["a"] as? Int, 1)
+        XCTAssertEqual(obj(ConfigFile.merged(existing: nil, updates: ["a": true]))["a"] as? Bool, true)
+    }
+
+    func testSaveRoundTrip() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ttc-\(UUID().uuidString)/config.json")
+        try ConfigFile.save(["claudeCacheMinutes": 5], to: url)
+        try ConfigFile.save(["permissionSwitch": true], to: url)
+        let out = obj(try Data(contentsOf: url))
+        XCTAssertEqual(out["claudeCacheMinutes"] as? Int, 5)
+        XCTAssertEqual(out["permissionSwitch"] as? Bool, true)
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    func testParseVerbs() {
+        XCTAssertEqual(ConfigFile.parseVerbs("Brewing, Baking\n  Zooming \n,,"), ["Brewing", "Baking", "Zooming"])
+    }
+}
+
+final class HookInstallerTests: XCTestCase {
+    let ttc = "/Users/me/.touchtocode/bin/ttc"
+
+    func testInstallMergesAndIsIdempotent() {
+        let mine: [String: Any] = ["hooks": ["Stop": [["hooks": [["type": "command", "command": "say done"]]]]], "model": "opus"]
+        let once = HookInstaller.install(into: mine, tool: .claude, ttcPath: ttc)
+        let twice = HookInstaller.install(into: once, tool: .claude, ttcPath: ttc)
+        let stop = (twice["hooks"] as! [String: Any])["Stop"] as! [Any]
+        XCTAssertEqual(stop.count, 2)                                  // yours + ours, not duplicated
+        XCTAssertFalse(HookInstaller.isOurs(stop[0]))
+        XCTAssertEqual(twice["model"] as? String, "opus")              // other settings kept
+        let ask = (twice["hooks"] as! [String: Any])["PermissionRequest"] as! [Any]
+        let hook = ((ask[0] as! [String: Any])["hooks"] as! [Any])[0] as! [String: Any]
+        XCTAssertEqual(hook["command"] as? String, "\(ttc) ask --agent claude")
+        XCTAssertEqual(hook["timeout"] as? Int, 30)
+        XCTAssertTrue(HookInstaller.isInstalled(twice))
+    }
+
+    func testStatusLineChainsAndRestores() {
+        let mine: [String: Any] = ["statusLine": ["type": "command", "command": "~/my-status.sh"]]
+        let installed = HookInstaller.install(into: mine, tool: .claude, ttcPath: ttc)
+        XCTAssertEqual((installed["statusLine"] as? [String: Any])?["command"] as? String, "\(ttc) statusline")
+        XCTAssertEqual((installed["env"] as? [String: Any])?[HookInstaller.chainKey] as? String, "~/my-status.sh")
+        // Installing again must not chain to ourselves.
+        let again = HookInstaller.install(into: installed, tool: .claude, ttcPath: ttc)
+        XCTAssertEqual((again["env"] as? [String: Any])?[HookInstaller.chainKey] as? String, "~/my-status.sh")
+
+        let removed = HookInstaller.uninstall(from: again, tool: .claude)
+        XCTAssertEqual((removed["statusLine"] as? [String: Any])?["command"] as? String, "~/my-status.sh")
+        XCTAssertNil(removed["env"])
+        XCTAssertNil(removed["hooks"])
+        XCTAssertFalse(HookInstaller.isInstalled(removed))
+    }
+
+    func testCodexUninstallKeepsOtherHooks() {
+        let mine: [String: Any] = ["hooks": ["Stop": [["hooks": [["type": "command", "command": "notify-send hi"]]]]]]
+        let installed = HookInstaller.install(into: mine, tool: .codex, ttcPath: ttc)
+        XCTAssertNotNil((installed["hooks"] as! [String: Any])["Interrupt"])
+        XCTAssertNil(installed["statusLine"])                          // Codex has no status line
+        let removed = HookInstaller.uninstall(from: installed, tool: .codex)
+        let hooks = removed["hooks"] as! [String: Any]
+        XCTAssertEqual(Array(hooks.keys), ["Stop"])
+        XCTAssertEqual((hooks["Stop"] as! [Any]).count, 1)
+    }
+}
+
+final class HookFilesTests: XCTestCase {
+    private var root: URL!
+    override func setUp() {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("ttc-hooks-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    func testProjectInstallWritesLocalFilesAndExcludesFromGit() throws {
+        let project = root.appendingPathComponent("proj")
+        try FileManager.default.createDirectory(at: project.appendingPathComponent(".git/info"), withIntermediateDirectories: true)
+        let home = root.appendingPathComponent("home")
+        try HookFiles.apply(.claude, scope: .project(project), home: home, ttcPath: "/h/.touchtocode/bin/ttc")
+        try HookFiles.apply(.codex, scope: .project(project), home: home, ttcPath: "/h/.touchtocode/bin/ttc")
+        XCTAssertTrue(HookFiles.isInstalled(.claude, scope: .project(project), home: home))
+        XCTAssertTrue(HookFiles.isInstalled(.codex, scope: .project(project), home: home))
+        XCTAssertFalse(HookFiles.isInstalled(.claude, scope: .everywhere, home: home))   // global untouched
+        let exclude = try String(contentsOf: project.appendingPathComponent(".git/info/exclude"), encoding: .utf8)
+        XCTAssertTrue(exclude.contains("/.claude/settings.local.json"))
+        XCTAssertTrue(exclude.contains("/.codex/hooks.json"))
+        // Installing again doesn't repeat the exclude lines.
+        try HookFiles.apply(.codex, scope: .project(project), home: home, ttcPath: "/h/.touchtocode/bin/ttc")
+        let again = try String(contentsOf: project.appendingPathComponent(".git/info/exclude"), encoding: .utf8)
+        XCTAssertEqual(again.components(separatedBy: "/.codex/hooks.json").count, 2)
+
+        try HookFiles.apply(.claude, scope: .project(project), home: home, ttcPath: "", remove: true)
+        XCTAssertFalse(HookFiles.isInstalled(.claude, scope: .project(project), home: home))
+    }
+
+    func testBackupAndInvalidJSON() throws {
+        let home = root.appendingPathComponent("home")
+        let settings = home.appendingPathComponent(".claude/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"model":"opus"}"#.utf8).write(to: settings)
+        try HookFiles.apply(.claude, scope: .everywhere, home: home, ttcPath: "/x/.touchtocode/bin/ttc")
+        let backup = try Data(contentsOf: settings.appendingPathExtension("ttc-backup"))
+        XCTAssertEqual(String(decoding: backup, as: UTF8.self), #"{"model":"opus"}"#)
+
+        try Data("{ not json".utf8).write(to: settings)
+        XCTAssertThrowsError(try HookFiles.apply(.claude, scope: .everywhere, home: home, ttcPath: "/x/.touchtocode/bin/ttc"))
+        XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), "{ not json")   // left unchanged
+    }
+}

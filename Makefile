@@ -15,6 +15,8 @@ app:
 	rm -rf build/TouchToCode.app
 	mkdir -p build/TouchToCode.app/Contents/MacOS
 	cp packaging/Info.plist build/TouchToCode.app/Contents/
+	mkdir -p build/TouchToCode.app/Contents/Resources
+	install -m 755 collectors/ttc build/TouchToCode.app/Contents/Resources/ttc
 	cp "$$(swift build $(SWIFT_FLAGS) --show-bin-path)/TouchToCode" build/TouchToCode.app/Contents/MacOS/
 	codesign --force --sign - build/TouchToCode.app >/dev/null 2>&1 || true
 	@echo "Built build/TouchToCode.app"

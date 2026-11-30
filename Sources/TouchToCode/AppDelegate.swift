@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                        cacheTTL: config.claudeCacheMinutes * 60)
     private var statusItem: NSStatusItem?
     private var serverState: HTTPServer.State = .starting
+    private let settingsWindow = SettingsWindowController()
     private var tick: Timer?
     private var ticks = 0
 
@@ -81,6 +82,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // Development: `--settings` opens the Settings window at launch.
+        if args.contains("--settings") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showSettings() }
+        }
+        if let i = args.firstIndex(of: "--settings-snapshot"), args.indices.contains(i + 1) {
+            let out = URL(fileURLWithPath: args[i + 1])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.showSettings()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.settingsWindow.snapshot(to: out) }
+            }
+        }
+
         if !PrivateTouchBar.isAvailable {
             NSLog("TouchToCode: system-modal Touch Bar API not found; only the menu bar item will work.")
         }
@@ -117,6 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         addItem(menu, "Show on Touch Bar", #selector(showBar))
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         addItem(menu, "Copy Claude Code Setup", #selector(copyClaudeSetup))
         addItem(menu, "Copy Codex Setup", #selector(copyCodexSetup))
         addItem(menu, "Open ~/.touchtocode", #selector(openFolder))
@@ -132,6 +148,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showBar() { touchBar.present() }
+
+    @objc private func showSettings() {
+        let listening: String
+        switch serverState {
+        case .ready(let port): listening = "Listening on \(config.host):\(port)"
+        case .starting: listening = "Starting listener…"
+        case .failed(let msg): listening = "Listener failed: \(msg)"
+        }
+        settingsWindow.show(listening: listening,
+                            onApply: { [weak self] c in self?.touchBar.apply(c) },
+                            copyClaude: { [weak self] in self?.copyClaudeSetup() },
+                            copyCodex: { [weak self] in self?.copyCodexSetup() })
+    }
 
     @objc private func openFolder() {
         try? FileManager.default.createDirectory(at: AppConfig.directory, withIntermediateDirectories: true)

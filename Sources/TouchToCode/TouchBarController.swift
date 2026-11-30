@@ -34,13 +34,16 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private let pan = NSPanGestureRecognizer()
     /// Claude's `spinnerVerbs` if set, else TouchToCode's own `spinnerVerbs`, else the bundled
     /// verbs (read at launch).
-    private let claudeVerbs: [String] = {
+    private var claudeVerbs: [String] = TouchBarController.loadVerbs()
+
+    /// Claude's `spinnerVerbs` if set, else TouchToCode's own, else the bundled verbs.
+    static func loadVerbs() -> [String] {
         func json(_ url: URL) -> [String: Any]? {
             (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         }
         let claude = json(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json"))
         return ClaudeIndicator.verbs(claudeSettings: claude, appConfig: json(AppConfig.file))
-    }()
+    }
 
     /// Overview: buttons by source, so a refresh updates titles in place instead of rebuilding
     /// (a rebuild would interrupt a scroll in progress).
@@ -63,7 +66,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         return b
     }()
 
-    private let usageDisplay: UsageDisplay
+    private var usageDisplay: UsageDisplay
 
     // MARK: Permission asks
 
@@ -135,12 +138,23 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         if presentedBeforeAsk { rebuild() } else { close() }
     }
 
-    private let permissionSwitch: Bool
+    private var permissionSwitch: Bool
     /// After a Shift+Tab: the mode it was sent from, until a hook reports a different one.
     private var modeSwitchPending: [SourceKey: (at: Date, from: String?)] = [:]
     static let modeSwitchWait: TimeInterval = 10
 
-    private let cacheTTL: TimeInterval
+    private var cacheTTL: TimeInterval
+
+    /// Applies changed settings at once (from the Settings window).
+    func apply(_ config: AppConfig) {
+        usageDisplay = config.usageDisplay
+        permissionSwitch = config.permissionSwitch
+        cacheTTL = config.claudeCacheMinutes * 60
+        claudeVerbs = Self.loadVerbs()
+        overviewKeys = []          // force a full rebuild so colors and numbers update
+        updateStrip()
+        if isPresented { rebuild() }
+    }
 
     init(store: Store, usageDisplay: UsageDisplay = .agent, permissionSwitch: Bool = false,
          cacheTTL: TimeInterval = CacheCountdown.defaultTTL) {

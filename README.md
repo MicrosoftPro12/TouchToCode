@@ -52,6 +52,21 @@ Restart the app after changing it.
 
 No Touch Bar on this Mac? Use Xcode's simulator: **Xcode ▸ Window ▸ Touch Bar ▸ Show Touch Bar**.
 
+## Settings
+
+Menu bar item ▸ **Settings…** (⌘,), so nothing needs editing by hand:
+
+- **General:** usage numbers, Claude's cache countdown, Claude verbs.
+- **Permissions:** the experimental permission switch, with Accessibility status.
+- **Hooks:** install or remove the hooks for Claude Code and/or Codex, **everywhere** or in **one
+  project** (pick its folder). Project installs are personal: Claude's `.claude/settings.local.json`
+  and Codex's `.codex/hooks.json`, both added to the repo's `.git/info/exclude`. Your own hooks
+  stay, an existing Claude status line keeps working (chained), and each file is backed up once
+  (`.ttc-backup`). Also: install `ttc` (the app carries its own copy) and copy setup snippets.
+- **Connection:** port and token (restart to apply).
+
+Changes are saved to `~/.touchtocode/config.json` and apply at once.
+
 ## Try it without Claude Code or Codex
 
 ```sh
@@ -64,7 +79,9 @@ scripts/mock-feed.sh end     # end the mock sessions
 
 ## Connect Claude Code and Codex
 
-1. `make collectors` installs `~/.touchtocode/bin/ttc`.
+Easiest: Settings ▸ **Hooks** ▸ Install Hooks (everywhere or one project). By hand:
+
+1. Settings ▸ **Install ttc** (or `make collectors`) installs `~/.touchtocode/bin/ttc`.
 2. Menu bar item ▸ **Copy Claude Code Setup**, and merge it into `~/.claude/settings.json`.
    If you already have a `statusLine`, keep it by setting `TTC_CHAIN_STATUSLINE` to its command.
 3. Menu bar item ▸ **Copy Codex Setup**, and put it in `~/.codex/hooks.json`. Approve the new
