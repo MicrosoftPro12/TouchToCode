@@ -91,18 +91,22 @@ public struct StatusDetail: Equatable, Sendable {
 
 extension ToolUse {
     /// The label without its subject: "Running", "Editing"…
-    public var shortLabel: String {
+    public var shortLabel: String { L(actionWord) }
+
+    /// The same word in English, for the activity spot, which (like Claude's "Clauding…" and
+    /// Codex's "Working") always reads like the agent's own spinner.
+    public var actionWord: String {
         switch name {
-        case "Bash": return L("Running")
-        case "Edit", "MultiEdit", "NotebookEdit", "apply_patch": return L("Editing")
-        case "Write": return L("Writing")
-        case "Read": return L("Reading")
-        case "Grep", "Glob": return L("Searching")
-        case "WebFetch": return L("Fetching")
-        case "WebSearch", "web_search": return L("Searching the web")
-        case "Task", "Agent", "spawn_agent": return L("Starting an agent")
-        case "TodoWrite", "update_plan": return L("Updating tasks")
-        default: return L("Using a tool")
+        case "Bash": return "Running"
+        case "Edit", "MultiEdit", "NotebookEdit", "apply_patch": return "Editing"
+        case "Write": return "Writing"
+        case "Read": return "Reading"
+        case "Grep", "Glob": return "Searching"
+        case "WebFetch": return "Fetching"
+        case "WebSearch", "web_search": return "Searching the web"
+        case "Task", "Agent", "spawn_agent": return "Starting an agent"
+        case "TodoWrite", "update_plan": return "Updating tasks"
+        default: return "Using a tool"
         }
     }
 

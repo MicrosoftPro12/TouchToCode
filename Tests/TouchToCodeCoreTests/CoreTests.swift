@@ -685,6 +685,8 @@ final class KeyShortcutTests: XCTestCase {
         XCTAssertEqual(c.hide, .escape)                        // missing → default
         XCTAssertEqual(c.approve?.command, true)
         XCTAssertEqual(c.approveHoldSeconds, 3)                // snapped to 0/3/5
+        XCTAssertEqual(c.denyHoldSeconds, 2)                   // default
+        XCTAssertEqual(DesktopShortcuts(config: ["denyHoldSeconds": 0.4]).denyHoldSeconds, 0)
     }
 }
 

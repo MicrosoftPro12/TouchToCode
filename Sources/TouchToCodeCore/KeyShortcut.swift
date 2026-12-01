@@ -14,7 +14,7 @@ public struct KeyShortcut: Equatable, Sendable {
         self.label = label
     }
 
-    /// With ⌘, ⌃ or ⌥ it can also work globally during an ask; plain keys only in the focused window.
+    /// Has ⌘, ⌃ or ⌥.
     public var hasModifier: Bool { command || control || option }
 
     /// "⌃⌥⏎", in Apple's modifier order.
@@ -60,13 +60,17 @@ public struct DesktopShortcuts: Equatable, Sendable {
     public var hide: KeyShortcut? = .escape
     /// How long the approve key must be held: 0 (instant), 3 or 5 seconds.
     public var approveHoldSeconds: Double = 5
+    /// How long the deny key must be held: 0 (instant), 1, 2 or 3 seconds. A hold keeps quick
+    /// presses meant for another app (Esc in vim) from denying.
+    public var denyHoldSeconds: Double = 2
 
     public init() {}
 
     public static let holdChoices: [Double] = [0, 3, 5]
+    public static let denyHoldChoices: [Double] = [0, 1, 2, 3]
 
     /// Reads `"shortcuts": {"toggle": …, "approve": …, "deny": …, "hide": …}` (a value of `null`
-    /// means None; a missing key keeps the default) and `"approveHoldSeconds"`.
+    /// means None; a missing key keeps the default), `"approveHoldSeconds"` and `"denyHoldSeconds"`.
     public init(config: [String: Any]) {
         self.init()
         if let s = config["shortcuts"] as? [String: Any] {
@@ -81,6 +85,9 @@ public struct DesktopShortcuts: Equatable, Sendable {
         }
         if let h = (config["approveHoldSeconds"] as? NSNumber)?.doubleValue {
             approveHoldSeconds = DesktopShortcuts.holdChoices.min { abs($0 - h) < abs($1 - h) } ?? 5
+        }
+        if let h = (config["denyHoldSeconds"] as? NSNumber)?.doubleValue {
+            denyHoldSeconds = DesktopShortcuts.denyHoldChoices.min { abs($0 - h) < abs($1 - h) } ?? 2
         }
     }
 

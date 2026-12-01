@@ -39,7 +39,8 @@ final class SettingsModel: ObservableObject {
     @Published var desktopOpacity: Double { didSet { save(["desktopOpacity": desktopOpacity]) } }
     @Published var shortcuts: DesktopShortcuts {
         didSet {
-            save(["shortcuts": shortcuts.json, "approveHoldSeconds": shortcuts.approveHoldSeconds, "desktopShortcut": nil])
+            save(["shortcuts": shortcuts.json, "approveHoldSeconds": shortcuts.approveHoldSeconds,
+                  "denyHoldSeconds": shortcuts.denyHoldSeconds, "desktopShortcut": nil])
         }
     }
     @Published var verbsReplace: Bool
@@ -334,17 +335,9 @@ struct SettingsView: View {
             shortcutRow("Approve", \.approve, KeyShortcut.returnKey)
             shortcutRow("Deny", \.deny, KeyShortcut.escape)
             shortcutRow("Hide window", \.hide, KeyShortcut.escape)
-            HStack {
-                Text("Hold to approve")
-                Slider(value: Binding(
-                    get: { Double(DesktopShortcuts.holdChoices.firstIndex(of: model.shortcuts.approveHoldSeconds) ?? 2) },
-                    set: { model.shortcuts.approveHoldSeconds = DesktopShortcuts.holdChoices[Int($0.rounded())] }),
-                       in: 0...2, step: 1)
-                    .frame(width: 140)
-                Text(model.shortcuts.approveHoldSeconds == 0 ? L("Instant") : LF("%d s", Int(model.shortcuts.approveHoldSeconds)))
-                    .frame(width: 60, alignment: .leading)
-            }
-            hint("Plain keys work while the window is focused (click it). Shortcuts with ⌘, ⌃ or ⌥ also work anywhere while an ask is showing. Show/hide works anywhere.")
+            holdRow("Hold to approve", \.approveHoldSeconds, DesktopShortcuts.holdChoices, fallback: 5)
+            holdRow("Hold to deny", \.denyHoldSeconds, DesktopShortcuts.denyHoldChoices, fallback: 2)
+            hint("While an ask is showing, approve and deny work from any app, and other apps don't get those keys until it's answered (by default Return and Esc). Holding them means quick presses meant for another app (like Esc in vim) do nothing. An action set to Instant is a single press and only works in the focused window. Show/hide works anywhere.")
             HStack {
                 Button("Reset Position") {
                     DesktopController.resetPosition()
@@ -352,6 +345,21 @@ struct SettingsView: View {
                 }
                 Spacer()
             }
+        }
+    }
+
+    /// A hold-time slider over fixed choices ("Instant", "2 s"…).
+    private func holdRow(_ title: LocalizedStringKey, _ path: WritableKeyPath<DesktopShortcuts, Double>,
+                         _ choices: [Double], fallback: Double) -> some View {
+        HStack {
+            Text(title).frame(width: 120, alignment: .leading)
+            Slider(value: Binding(
+                get: { Double(choices.firstIndex(of: model.shortcuts[keyPath: path]) ?? choices.firstIndex(of: fallback) ?? 0) },
+                set: { model.shortcuts[keyPath: path] = choices[Int($0.rounded())] }),
+                   in: 0...Double(choices.count - 1), step: 1)
+                .frame(width: 140)
+            Text(model.shortcuts[keyPath: path] == 0 ? L("Instant") : LF("%d s", Int(model.shortcuts[keyPath: path])))
+                .frame(width: 60, alignment: .leading)
         }
     }
 

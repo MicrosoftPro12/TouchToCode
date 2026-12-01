@@ -17,6 +17,8 @@ final class DesktopModel: ObservableObject {
     @Published var bubble = false
     @Published var verb: String?
     @Published var holdProgress: Double = 0
+    /// The hold under way is for deny (shown in red) rather than approve.
+    @Published var holdingDeny = false
     @Published var approveHint: String?
     var usageDisplay: UsageDisplay = .agent
     var cacheTTL: TimeInterval = CacheCountdown.defaultTTL
@@ -34,18 +36,23 @@ final class DesktopModel: ObservableObject {
 
 struct DesktopView: View {
     @ObservedObject var m: DesktopModel
+    static let bubbleSize: CGFloat = 44
 
     var body: some View {
         let radius: CGFloat = m.bubble ? 22 : 14
-        return glassSurface(ZStack {
+        // The controller sizes the window; the content stays pinned to the top-right corner (the
+        // window's anchor), so the window grows out of the bubble from there.
+        return glassSurface(ZStack(alignment: .topTrailing) {
             if m.bubble {
                 Text(ClaudeIndicator.restingGlyph)
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
                     .foregroundColor(.orange)
+                    .frame(width: Self.bubbleSize, height: Self.bubbleSize)
             } else {
                 full.transition(.opacity)
             }
-        }, radius: radius)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topTrailing), radius: radius)
         .environment(\.colorScheme, .dark)
     }
 
@@ -200,7 +207,7 @@ struct DesktopView: View {
             }
             .disabled(!m.askArmed)
             if m.holdProgress > 0 {
-                ProgressView(value: m.holdProgress).tint(.green)
+                ProgressView(value: m.holdProgress).tint(m.holdingDeny ? .red : .green)
             } else if let hint = m.approveHint {
                 Text(hint).font(.caption2).foregroundColor(.secondary)
             }
@@ -225,8 +232,8 @@ struct DesktopView: View {
             let label = Array("Working")
             let levels = Shimmer.intensities(count: label.count, elapsed: t)
             text = zip(label, levels).reduce(Text("")) { $0 + Text(String($1.0)).foregroundColor(rgb(Shimmer.color(intensity: $1.1))) }
-        case (.claude, .needsInput): text = Text("✻ " + L("Asking…")).foregroundColor(.orange)
-        case (.codex, .needsInput): text = Text(L("Asking")).foregroundColor(.orange)
+        case (.claude, .needsInput): text = Text("✻ " + "Asking…").foregroundColor(.orange)
+        case (.codex, .needsInput): text = Text(verbatim: "Asking").foregroundColor(.orange)
         case (.claude, .idle): text = Text("✻ " + (m.verb.map(ClaudeIndicator.pastTense) ?? "Claude")).foregroundColor(.secondary)
         case (.codex, .idle): text = Text(m.verb.map(ClaudeIndicator.pastTense) ?? "Codex").foregroundColor(.secondary)
         }
@@ -315,7 +322,13 @@ final class DesktopController: NSObject, NSWindowDelegate {
     init(store: Store) {
         self.store = store
         super.init()
-        panel.contentView = host
+        // The hosting view would size the window to its content and override the grow animation,
+        // so it sits in a plain container and the controller alone sets the window's frame.
+        let container = NSView()
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        panel.contentView = container
         panel.delegate = self
         panel.onKey = { [weak self] e, down in self?.handleKey(e, down: down) ?? false }
         model.onLeft = { [weak self] in self?.leftTapped() }
@@ -357,22 +370,28 @@ final class DesktopController: NSObject, NSWindowDelegate {
     /// Closed window + ask: the starburst fades in on a circle, then grows into the window.
     private func openWithBubble() {
         animating = true
+        let target = fitting()                       // measure the full window before it's a bubble
         model.bubble = true
-        place(size: NSSize(width: 44, height: 44))
+        place(size: Self.bubble)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; panel.animator().alphaValue = opacity }) { [weak self] in
             guard let self else { return }
             withAnimation(.easeInOut(duration: 0.3)) { self.model.bubble = false }
-            self.animate(to: self.fitting(), duration: 0.3) { self.animating = false }
+            self.animate(to: target, duration: 0.3) {
+                self.animating = false
+                self.resize()                         // in case the content changed meanwhile
+            }
         }
     }
+
+    private static let bubble = NSSize(width: DesktopView.bubbleSize, height: DesktopView.bubbleSize)
 
     /// The reverse after the answer, when the window was closed before the ask.
     private func closeToBubble() {
         animating = true
         withAnimation(.easeInOut(duration: 0.25)) { model.bubble = true }
-        animate(to: NSSize(width: 44, height: 44), duration: 0.25) { [weak self] in
+        animate(to: Self.bubble, duration: 0.25) { [weak self] in
             guard let self else { return }
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; self.panel.animator().alphaValue = 0 }) {
                 self.panel.orderOut(nil)
@@ -388,12 +407,17 @@ final class DesktopController: NSObject, NSWindowDelegate {
         let previous = model.ask
         if current == nil { cancelHold(); HotKeys.clear(.approve); HotKeys.clear(.deny) }
         else if previous == nil {
-            if let a = shortcuts.approve, a.hasModifier {
-                HotKeys.set(.approve, a, press: { [weak self] in self?.startHold() },
+            // Captured system-wide while the ask shows, plain keys too: Return and Esc reach the
+            // ask from any app (and no other app gets them until it's answered). Each needs its
+            // hold there, so typing elsewhere (or vim's Esc before :wq) can't answer by accident;
+            // an action set to Instant only works in the focused window.
+            if let a = shortcuts.approve, shortcuts.approveHoldSeconds > 0 {
+                HotKeys.set(.approve, a, press: { [weak self] in self?.startHold(.allow) },
                             release: { [weak self] in self?.cancelHold() })
             }
-            if let d = shortcuts.deny, d.hasModifier {
-                HotKeys.set(.deny, d, press: { [weak self] in self?.answer(.deny) })
+            if let d = shortcuts.deny, shortcuts.denyHoldSeconds > 0 {
+                HotKeys.set(.deny, d, press: { [weak self] in self?.startHold(.deny) },
+                            release: { [weak self] in self?.cancelHold() })
             }
         }
         if previous?.id != current?.id { cancelHold() }
@@ -465,10 +489,13 @@ final class DesktopController: NSObject, NSWindowDelegate {
     private func handleKey(_ e: NSEvent, down: Bool) -> Bool {
         if model.ask != nil {
             if Self.matches(e, shortcuts.approve) {
-                if down { if !e.isARepeat { startHold() } } else { cancelHold() }
+                if down { if !e.isARepeat { startHold(.allow) } } else { cancelHold() }
                 return true
             }
-            if down, Self.matches(e, shortcuts.deny) { answer(.deny); return true }
+            if Self.matches(e, shortcuts.deny) {
+                if down { if !e.isARepeat { startHold(.deny) } } else { cancelHold() }
+                return true
+            }
         } else if down, Self.matches(e, shortcuts.hide) {
             close(); return true
         }
@@ -488,17 +515,19 @@ final class DesktopController: NSObject, NSWindowDelegate {
         model.onAnswer(d)
     }
 
-    /// Approve after holding for `approveHoldSeconds` (0 = at once); letting go early cancels.
-    private func startHold() {
+    /// Answers after holding the key for that action's hold time (0 = at once); letting go early
+    /// cancels.
+    private func startHold(_ decision: AskDecision) {
         guard model.ask != nil, model.askArmed, holdStart == nil else { return }
-        let seconds = shortcuts.approveHoldSeconds
-        guard seconds > 0 else { answer(.allow); return }
+        let seconds = decision == .deny ? shortcuts.denyHoldSeconds : shortcuts.approveHoldSeconds
+        guard seconds > 0 else { answer(decision); return }
+        model.holdingDeny = decision == .deny
         holdStart = Date()
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let start = self.holdStart else { return }
             let p = Date().timeIntervalSince(start) / seconds
             self.model.holdProgress = min(p, 1)
-            if p >= 1 { self.answer(.allow) }
+            if p >= 1 { self.answer(decision) }
         }
         RunLoop.main.add(t, forMode: .common)
         holdTimer = t
@@ -512,10 +541,18 @@ final class DesktopController: NSObject, NSWindowDelegate {
     }
 
     private func updateHint() {
-        guard let a = shortcuts.approve else { model.approveHint = nil; return }
-        model.approveHint = shortcuts.approveHoldSeconds > 0
-            ? LF("Hold %@ for %d s to approve", a.display, Int(shortcuts.approveHoldSeconds))
-            : LF("Press %@ to approve", a.display)
+        var parts: [String] = []
+        if let a = shortcuts.approve {
+            parts.append(shortcuts.approveHoldSeconds > 0
+                         ? LF("Hold %@ for %d s to approve", a.display, Int(shortcuts.approveHoldSeconds))
+                         : LF("Press %@ to approve", a.display))
+        }
+        if let d = shortcuts.deny {
+            parts.append(shortcuts.denyHoldSeconds > 0
+                         ? LF("hold %@ for %d s to deny", d.display, Int(shortcuts.denyHoldSeconds))
+                         : LF("press %@ to deny", d.display))
+        }
+        model.approveHint = parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: Geometry (anchored at the top-right corner, which is remembered)
@@ -592,7 +629,10 @@ enum HotKeys {
         if shortcut.shift { mods |= UInt32(shiftKey) }
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: OSType(0x54544344), id: slot.rawValue)   // "TTCD"
-        RegisterEventHotKey(UInt32(shortcut.keyCode), mods, id, GetApplicationEventTarget(), 0, &ref)
+        let status = RegisterEventHotKey(UInt32(shortcut.keyCode), mods, id, GetApplicationEventTarget(), 0, &ref)
+        if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil || status != noErr {
+            NSLog("TouchToCode: hotkey %@ (%@) registration status %d", "\(slot)", shortcut.display, status)
+        }
         entries[slot.rawValue] = Entry(ref: ref, press: press, release: release)
     }
 
@@ -611,6 +651,9 @@ enum HotKeys {
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                               nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil {
+                NSLog("TouchToCode: hotkey event id=%d pressed=%d", id.id, pressed ? 1 : 0)
+            }
             DispatchQueue.main.async {
                 guard let e = HotKeys.entries[id.id] else { return }
                 if pressed { e.press() } else { e.release?() }

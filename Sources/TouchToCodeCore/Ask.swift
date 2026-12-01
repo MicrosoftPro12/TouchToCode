@@ -36,7 +36,7 @@ public enum AskDecision: String, Sendable {
 
 public enum AskParser {
     public static let defaultTimeout: TimeInterval = 20
-    public static let maxSummary = 160
+    public static let maxSummary = 400
 
     public static func request(from env: Envelope, id: String = UUID().uuidString, now: Date = Date()) -> AskRequest {
         let p = env.payload

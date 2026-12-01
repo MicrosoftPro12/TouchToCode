@@ -11,8 +11,8 @@ Claude Code and Codex usage on the MacBook Pro Touch Bar: context %, and the 5-h
 limits with reset countdowns, for every place the tools run (this Mac, Docker, SSH hosts).
 It can also answer permission prompts from the bar.
 
-Status: works with real Claude Code sessions and with mock data in Xcode's Touch Bar simulator.
-Codex is tested with mock data only, and it hasn't been tried on a physical Touch Bar yet.
+Status: works with real Claude Code and Codex sessions, on a physical Touch Bar (an Intel MacBook
+Pro on Ventura) and in Xcode's Touch Bar simulator. Remote machines are tested with Docker Desktop.
 
 Not affiliated with or endorsed by Anthropic or OpenAI. Claude Code and Codex are their products.
 
@@ -73,10 +73,13 @@ translucent panel (Liquid Glass on macOS 26+), top-right by default:
 - A permission ask grows the window to show the request with Deny / Terminal / Allow, and jumps to
   the asking session. If the window was closed, it appears from a small ✻ bubble and goes away
   again after you answer.
-- Keys (set your own, with combinations, in Settings ▸ Desktop): hold **Return** 5 s to approve (instant /
-  3 s / 5 s), **Esc** to deny, or to hide the window when nothing is asking. Plain keys need the window
-  focused; shortcuts with ⌘/⌃/⌥ also work anywhere while an ask is showing.
-- Settings ▸ Desktop: opacity, shortcuts, hold time, reset position.
+- Keys (set your own, with combinations, in Settings ▸ Desktop): hold **Return** 5 s to approve,
+  hold **Esc** 2 s to deny, or press Esc to hide the window when nothing is asking. While an ask is
+  showing these work from **any app**, and other apps don't get those keys until it's answered.
+  The hold is what keeps typing elsewhere from answering: a quick Return, or vim's Esc before `:wq`,
+  does nothing. Each has its own hold time (approve: instant / 3 / 5 s, deny: instant / 1 / 2 / 3 s);
+  an action set to instant is a single press and only works with the window focused.
+- Settings ▸ Desktop: opacity, shortcuts, hold times, reset position.
 
 ## Releases
 
@@ -94,13 +97,16 @@ Locally, `make zip VERSION=0.2.0` builds the same zip in `build/`.
 
 Menu bar item ▸ **Settings…** (⌘,), so nothing needs editing by hand:
 
-- **General:** usage numbers, Claude's cache countdown, Claude verbs.
+- **General:** usage numbers, language, [enhanced display](#enhanced-display-experimental),
+  Claude's cache countdown, Claude verbs.
+- **Desktop:** the [desktop window](#desktop-window): opacity, shortcuts, hold times.
 - **Permissions:** the experimental permission switch, with Accessibility status.
 - **Hooks:** install or remove the hooks for Claude Code and/or Codex, **everywhere** or in **one
   project** (pick its folder). Project installs are personal: Claude's `.claude/settings.local.json`
   and Codex's `.codex/hooks.json`, both added to the repo's `.git/info/exclude`. Your own hooks
   stay, an existing Claude status line keeps working (chained), and each file is backed up once
   (`.ttc-backup`). Also: install `ttc` (the app carries its own copy) and copy setup snippets.
+- **Remote:** [SSH machines and Docker containers](#remote-machines-and-docker).
 - **Connection:** port and token (restart to apply).
 
 Changes are saved to `~/.touchtocode/config.json` and apply at once.
@@ -115,6 +121,18 @@ scripts/mock-feed.sh state   # what the app would show, as JSON
 scripts/mock-feed.sh end     # end the mock sessions
 ```
 
+These go through the real collector (`collectors/ttc`), like hooks do; run `demo` first:
+
+```sh
+scripts/mock-feed.sh tool claude Bash "npm test"   # a tool starts (enhanced display)
+scripts/mock-feed.sh tasks codex 2 5               # a task list, 2 of 5 done
+scripts/mock-feed.sh agents claude 2               # two subagents start (0 stops them)
+scripts/mock-feed.sh compact claude                # compaction starts
+scripts/mock-feed.sh ask long                      # a permission ask (bash, long, edit, plan, codex)
+scripts/mock-feed.sh answer allow                  # answer it (app started with TTC_DEBUG=1)
+scripts/mock-feed.sh story codex                   # a whole turn in ~30 s
+```
+
 ## Connect Claude Code and Codex
 
 Easiest: Settings ▸ **Hooks** ▸ Install Hooks (everywhere or one project). By hand:
@@ -125,8 +143,46 @@ Easiest: Settings ▸ **Hooks** ▸ Install Hooks (everywhere or one project). B
 3. Menu bar item ▸ **Copy Codex Setup**, and put it in `~/.codex/hooks.json`. Approve the new
    hooks once in Codex.
 
-Docker or SSH: copy `collectors/ttc` into that environment and set `TTC_URL`
-(`http://host.docker.internal:47800`, or use `ssh -R 47800:127.0.0.1:47800`) and `TTC_ORIGIN`.
+Docker or SSH: see [Remote machines and Docker](#remote-machines-and-docker), which sets it up
+for you.
+
+## Remote machines and Docker
+
+Settings ▸ **Remote** keeps a list of places where Claude Code or Codex run, besides this Mac:
+
+- **SSH:** a host from `~/.ssh/config` or `user@host`. It uses your own SSH keys and config
+  (`BatchMode`), never asks for or stores a password. **Set Up** copies `ttc` over and installs the
+  hooks there (same merge and one-time backup as at home). **Connect** keeps a reverse tunnel open
+  so the hooks reach this Mac, and reconnects if it drops.
+- **Docker:** a running container on this Mac (pick it from the list, or type `user@container` to
+  run as that user). Set Up and Remove run the same steps through `docker exec`; no tunnel is
+  needed, since containers reach the Mac at `host.docker.internal` (Docker Desktop). **Check** tests
+  it from inside the container and says if it isn't set up (a recreated container starts fresh),
+  has no `curl` (which `ttc` needs), or can't reach the app.
+- If a container's `~/.claude` or `~/.codex` is this Mac's folder mounted in, Set Up skips it:
+  set that tool up here instead.
+- **Remove** takes the hooks and `ttc` off again. Pages are named after the machine.
+- Not yet: a per-machine token (the app's own token isn't passed on, so leave it unset for
+  remotes), and Colima/Lima, which can't reach the app's `127.0.0.1` listener.
+
+By hand instead: copy `collectors/ttc` there and set `TTC_URL` (`http://host.docker.internal:47800`,
+or use `ssh -R 47800:127.0.0.1:47800`) and `TTC_ORIGIN`.
+
+## Enhanced display (experimental)
+
+Settings ▸ General ▸ **Enhanced display** shows more of what's going on:
+
+- The running tool: the Touch Bar shows the action ("✻ Editing…", "Running"); tap it to see just
+  its subject ("TouchBarController.swift", "npm test") for a few seconds. The desktop window shows
+  both ("Editing Store.swift").
+- Subagents ("+2 agents"), task progress from Claude's to-do list or Codex's plan ("3/7 tasks"),
+  "Compacting…", and how long the last turn took ("Cooked for 2m 10s").
+- When the Touch Bar runs out of room, reset times are dropped first.
+
+It needs more hooks (tool calls, subagents, compaction), so **install the hooks again** after turning
+it on (and Set Up again for remotes), and approve them once more in Codex. Only a tool's name and a
+short subject are sent: a file name without its path, a command's first word or two, a web host;
+task lists send only their counts.
 
 ## Permission asks
 
@@ -139,6 +195,7 @@ the bar opens with the request:
 ```
 
 - Buttons ignore taps for 0.7 s after appearing, so a keystroke near the bar can't answer.
+- A long command scrolls sideways (swipe it); the buttons always stay on the bar.
 - **Terminal**, no tap within 20 s (`TTC_ASK_TIMEOUT`), or the app not running: the tool shows
   its own prompt as usual. Several asks queue one at a time.
 - It uses the `PermissionRequest` hook in both tools (in the Copy Setup snippets), which runs
@@ -194,5 +251,7 @@ a test checks that every string in the app has a Chinese translation.
 ## Privacy
 
 The collector sends only allow-listed fields: harness names, hook event names, session id, cwd,
-model, and the tools' own usage JSON. It never sends prompts, tool output, or environment
-variables such as account emails or tokens. The app listens on `127.0.0.1` only by default.
+model, and the tools' own usage JSON (plus, with enhanced display, tool names, short subjects,
+subagent ids and task counts). It never sends prompts, tool output, whole commands, or environment
+variables such as account emails or tokens. A permission ask sends the tool's input (the command
+or file being approved) to the app so it can be shown, and nothing is kept. The app listens on `127.0.0.1` only by default.

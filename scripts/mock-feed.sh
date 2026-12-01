@@ -22,7 +22,7 @@
 #   scripts/mock-feed.sh agents AGENT N          N subagents start; `agents AGENT 0` stops them
 #   scripts/mock-feed.sh compact AGENT [end]     compaction starts (or ends)
 #   scripts/mock-feed.sh prompt|stop AGENT       a turn starts / ends
-#   scripts/mock-feed.sh ask [bash|edit|plan|codex] [TIMEOUT]
+#   scripts/mock-feed.sh ask [bash|long|edit|plan|codex] [TIMEOUT]
 #                                 a permission ask; waits like the hook does and prints what
 #                                 the agent would receive (nothing = ask in the terminal)
 #   scripts/mock-feed.sh answer allow|deny|terminal   answers it (app started with TTC_DEBUG=1)
@@ -110,6 +110,7 @@ tasks_json() { # AGENT DONE TOTAL
 ask() { # KIND TIMEOUT
   case "$1" in
     codex) agent=codex sid=mock-x1 cwd=/Users/me/api body='"tool_name":"Bash","tool_input":{"command":"rm -rf build && make release"}' ;;
+    long) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"Bash","tool_input":{"command":"docker run --rm -it -v /Users/me/my-proj:/work -w /work -e NODE_ENV=production -e API_BASE=https://api.example.com/v2 node:22-bookworm sh -c \"npm ci && npm run build && npm test -- --runInBand --coverage\"","description":"Build in Docker"}' ;;
     edit) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"Edit","tool_input":{"file_path":"/Users/me/my-proj/Sources/App.swift","old_string":"a","new_string":"b"}' ;;
     plan) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"ExitPlanMode","tool_input":{"plan":"Add OAuth login\n1. Add the provider\n2. Store tokens in the Keychain"}' ;;
     *) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"Bash","tool_input":{"command":"git push --force origin main","description":"Push"}' ;;

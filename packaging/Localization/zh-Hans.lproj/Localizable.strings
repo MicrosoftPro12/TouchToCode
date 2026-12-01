@@ -1,6 +1,8 @@
 /* TouchToCode — 简体中文
-   Keys are the English text. Kept in English on purpose: Claude's verbs (Clauding…) and their past
-   tense, Codex's "Working", permission mode chips, harness names, product names and file paths. */
+   Keys are the English text. Kept in English on purpose: everything in the activity spot (Claude's
+   verbs like Clauding… and their past tense, Codex's "Working", "Asking", "Compacting…" and the
+   enhanced display's action words like "Editing…"), permission mode chips, harness names, product
+   names and file paths. */
 
 /* Touch Bar */
 "local" = "本机";
@@ -16,8 +18,6 @@
 "reset" = "已重置";
 "cache %@" = "缓存 %@";
 "cache cold" = "缓存已过期";
-"Asking" = "询问中";
-"Asking…" = "询问中…";
 "Next page" = "下一页";
 "Close" = "关闭";
 
@@ -146,7 +146,7 @@
 "None" = "无";
 "Hold %@ for %d s to approve" = "按住 %@ %d 秒以批准";
 "Press %@ to approve" = "按 %@ 以批准";
-"Plain keys work while the window is focused (click it). Shortcuts with ⌘, ⌃ or ⌥ also work anywhere while an ask is showing. Show/hide works anywhere." = "普通按键仅在窗口获得焦点时有效（先点按窗口）。带 ⌘、⌃ 或 ⌥ 的快捷键在显示权限请求时任何地方都有效。显示/隐藏在任何地方都有效。";
+"While an ask is showing, approve and deny work from any app, and other apps don't get those keys until it's answered (by default Return and Esc). Holding them means quick presses meant for another app (like Esc in vim) do nothing. An action set to Instant is a single press and only works in the focused window. Show/hide works anywhere." = "显示权限请求时，批准和拒绝在任何应用中都有效，在回答之前其他应用收不到这些按键（默认是 Return 和 Esc）。需要按住，所以给其他应用的快速按键（比如 vim 里的 Esc）不会生效。设为“立即”的操作是单次按键，并且只在窗口获得焦点时有效。显示/隐藏在任何地方都有效。";
 
 /* Remote machines */
 "Remote" = "远程";
@@ -228,3 +228,6 @@
 "Reading" = "正在读取";
 "Fetching" = "正在获取";
 "Using a tool" = "正在使用工具";
+"hold %@ for %d s to deny" = "按住 %@ %d 秒以拒绝";
+"press %@ to deny" = "按 %@ 以拒绝";
+"Hold to deny" = "按住以拒绝";

@@ -193,7 +193,7 @@ final class ActivityLabel: NSView {
             text.attributedStringValue = Self.claudeSweep(plain ? label : label + "…", elapsed: t)
         case (.claude, .needsInput):
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.restingGlyph, Theme.warning)], font: Theme.monoFont)
-            text.attributedStringValue = Theme.attributed([(L("Asking…"), Theme.warning)], font: Theme.monoFont)
+            text.attributedStringValue = Theme.attributed([("Asking…", Theme.warning)], font: Theme.monoFont)
         case (.claude, .idle):
             // The last verb in past tense ("Cooked"), or the name if it hasn't worked yet.
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.restingGlyph, Theme.dim)], font: Theme.monoFont)
@@ -201,7 +201,7 @@ final class ActivityLabel: NSView {
                                                           font: Theme.monoFont)
         case (.codex, .needsInput):
             glyph.stringValue = ""
-            text.attributedStringValue = Theme.attributed([(L("Asking"), Theme.warning)], font: Theme.monoFont)
+            text.attributedStringValue = Theme.attributed([("Asking", Theme.warning)], font: Theme.monoFont)
         case (.codex, .idle):
             glyph.stringValue = ""
             text.attributedStringValue = Theme.attributed([(verb.map(ClaudeIndicator.pastTense) ?? "Codex", Theme.dim)],

@@ -406,9 +406,26 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         parts.append((r.summary, Theme.text))
         if asks.count > 1 { parts.append(("  (+\(asks.count - 1))", Theme.dim)) }
         let label = NSTextField.barLabel()
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.attributedStringValue = Theme.attributed(parts)
-        content.addArrangedSubview(label)
+        let fit = label.fittingSize
+        if fit.width <= Self.askTextMaxWidth {
+            content.addArrangedSubview(label)
+        } else {
+            // A long command scrolls sideways (swipe to read it all), so Deny, Terminal and
+            // Allow always stay on the bar.
+            label.frame = NSRect(origin: .zero, size: NSSize(width: ceil(fit.width), height: 30))
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasHorizontalScroller = false
+            scroll.hasVerticalScroller = false
+            scroll.horizontalScrollElasticity = .allowed
+            scroll.verticalScrollElasticity = .none
+            scroll.documentView = label
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            scroll.widthAnchor.constraint(equalToConstant: Self.askTextMaxWidth).isActive = true
+            scroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            content.addArrangedSubview(scroll)
+        }
 
         let plan = r.kind == .plan
         denyButton.attributedTitle = Theme.attributed([(plan ? L("Keep planning") : L("Deny"), Theme.critical)])
@@ -506,13 +523,14 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let revealing = (revealUntil ?? .distantPast) > Date()
         var doing: String?, subjectShown = false
         if enhancedDisplay, p.activity == .working {
-            if p.detail.compacting { doing = L("Compacting…") }
+            // English on purpose: the activity spot reads like the agent's own spinner.
+            if p.detail.compacting { doing = "Compacting…" }
             else if let tool = p.detail.tool {
                 if revealing, let subject = tool.subject {
                     doing = subject.count > 30 ? String(subject.prefix(29)) + "…" : subject
                     subjectShown = true
                 } else {
-                    doing = tool.shortLabel
+                    doing = tool.actionWord
                 }
             }
         }
@@ -654,6 +672,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// "ctx ━━━○── 58%", "5h ━○──── 22% ⟳1h11m": label, slider-style meter, value, countdown.
     /// `usedPct` is always the used percentage; `conv` decides whether it shows as used or left.
     static let maxPageWidth: CGFloat = 900
+    /// The ask text's share of the bar, leaving room for Deny, Terminal and Allow.
+    static let askTextMaxWidth: CGFloat = 600
     /// What fits beside ✕ and › without squeezing labels; past it the reset times go.
     static let comfortableWidth: CGFloat = 850
 
