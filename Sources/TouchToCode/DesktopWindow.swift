@@ -313,8 +313,9 @@ enum WindowCorner: Int {
     }
 }
 
-/// The middle stage of the Fluent pop-up: "✻ Asking… on my-proj   💻 Claude · local", the
-/// asking text sweeping gray → white like Codex's shimmer.
+/// The middle stage of the Fluent pop-up: as wide as the window, "✻ Asking… on my-proj" at one
+/// end and "💻 Claude · local" at the other, the asking text sweeping gray → white like Codex's
+/// shimmer.
 struct AskBanner: View {
     @ObservedObject var m: DesktopModel
     static let height: CGFloat = 44
@@ -322,13 +323,14 @@ struct AskBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             TimelineView(.animation) { _ in sweep }
+            Spacer(minLength: 12)
             if let p = m.page {
                 Text(verbatim: "\(p.badge.rawValue) \(p.title)").font(.caption).foregroundColor(.secondary).lineLimit(1)
             }
         }
         .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
         .frame(height: Self.height)
-        .fixedSize()
     }
 
     private var label: String {
@@ -580,11 +582,9 @@ final class DesktopController: NSObject, NSWindowDelegate {
 
     private static let bubble = NSSize(width: DesktopView.bubbleSize, height: DesktopView.bubbleSize)
 
-    /// The banner's own size (measured apart: in the window all stages share one view tree).
+    /// The banner: the full window's width, one row high. Fluent widens to it, then grows taller.
     private func bannerSize() -> NSSize {
-        let h = NSHostingView(rootView: AskBanner(m: model).environment(\.colorScheme, .dark))
-        let s = h.fittingSize
-        return NSSize(width: max(s.width, 120), height: AskBanner.height)
+        NSSize(width: fitting().width, height: AskBanner.height)
     }
 
     /// The reverse after the answer, when the window was closed before the ask.
