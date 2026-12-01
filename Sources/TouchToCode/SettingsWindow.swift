@@ -588,6 +588,9 @@ final class SettingsWindowController {
                 } else {
                     host.preferredContentSize = host.view.fittingSize
                 }
+                // The tab controller copies the pane's title into the window's; without one the
+                // window reads "Untitled".
+                host.title = L(pane.title)
                 let item = NSTabViewItem(viewController: host)
                 item.label = L(pane.title)
                 item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
