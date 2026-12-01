@@ -20,6 +20,9 @@ final class DesktopModel: ObservableObject {
     @Published var approveHint: String?
     var usageDisplay: UsageDisplay = .agent
     var cacheTTL: TimeInterval = CacheCountdown.defaultTTL
+    var enhancedDisplay = false
+    /// Tapping the detail shows the tool's full text for a few seconds.
+    @Published var revealDetail = false
 
     var onLeft: () -> Void = {}
     var onNext: () -> Void = {}
@@ -92,6 +95,20 @@ struct DesktopView: View {
     private func statusRow(_ p: PageContent) -> some View {
         HStack(spacing: 8) {
             TimelineView(.animation) { ctx in activity(p, elapsed: AppClock.elapsed + 0 * ctx.date.timeIntervalSince1970) }
+            if m.enhancedDisplay, p.activity != .needsInput,
+               let line = p.detail.line(activity: p.activity, maxLength: m.revealDetail ? nil : 26) {
+                let full = p.detail.line(activity: p.activity) ?? line
+                Text(line).font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(-1)
+                    .help(full)
+                    .onTapGesture {
+                        guard full != line || m.revealDetail else { return }
+                        m.revealDetail.toggle()
+                        if m.revealDetail {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { m.revealDetail = false }
+                        }
+                    }
+            }
             if let name = p.sessionName { Text(LF("on %@", name)).font(.caption).foregroundColor(.secondary) }
             if let mode = PermissionModeLabel.label(p.permissionMode) {
                 Text(mode.text).font(.caption).foregroundColor(mode.risky ? .red : .secondary)
@@ -309,6 +326,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
     func apply(_ config: AppConfig) {
         model.usageDisplay = config.usageDisplay
         model.cacheTTL = config.claudeCacheMinutes * 60
+        model.enhancedDisplay = config.enhancedDisplay
         opacity = CGFloat(config.desktopOpacity)
         shortcuts = config.shortcuts
         updateHint()

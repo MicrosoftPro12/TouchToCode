@@ -150,9 +150,9 @@
 
 /* Remote machines */
 "Remote" = "远程";
-"Machines you reach over SSH. Set Up copies ttc there and installs the hooks; the app keeps a tunnel open so they report back. It uses your SSH keys and ~/.ssh/config; no password is stored or asked." = "通过 SSH 访问的机器。“设置”会把 ttc 拷贝过去并安装钩子；应用会保持一条隧道，让它们把数据传回来。使用你的 SSH 密钥和 ~/.ssh/config，不会存储或询问密码。";
+"Machines you reach over SSH, and Docker containers on this Mac. Set Up copies ttc there and installs the hooks. SSH machines report back through a tunnel the app keeps open; containers reach this Mac directly. It uses your SSH keys and ~/.ssh/config; no password is stored or asked." = "通过 SSH 访问的机器，以及这台 Mac 上的 Docker 容器。“设置”会把 ttc 拷贝过去并安装钩子。SSH 机器通过应用保持的隧道把数据传回来；容器则直接连到这台 Mac。使用你的 SSH 密钥和 ~/.ssh/config，不会存储或询问密码。";
 "No machines yet." = "还没有机器。";
-"Host from ~/.ssh/config, or user@host" = "~/.ssh/config 中的主机，或 user@host";
+"Host or user@host" = "主机，或 user@host";
 "SSH Hosts" = "SSH 主机";
 "Add" = "添加";
 "Connect" = "连接";
@@ -174,3 +174,57 @@
 "Working…" = "处理中…";
 "The remote port is in use. Pick another port and Set Up again." = "远程端口已被占用。请换一个端口后重新设置。";
 "ssh exited (%d)" = "ssh 已退出（%d）";
+
+/* Docker containers */
+"SSH" = "SSH";
+"Docker" = "Docker";
+"Container, or user@container" = "容器，或 user@container";
+"Containers" = "容器";
+"No running containers" = "没有运行中的容器";
+"Refresh" = "刷新";
+"Check" = "检查";
+"Not checked" = "未检查";
+"Checking…" = "正在检查…";
+"Reaches this Mac" = "能连到这台 Mac";
+"Docker isn't installed (no docker command found)." = "未安装 Docker（找不到 docker 命令）。";
+"This container has no curl, which ttc needs. Install curl there, then Set Up again." = "这个容器里没有 curl，而 ttc 需要它。请在容器里安装 curl，然后重新设置。";
+"Couldn't run in the container: %@" = "无法在容器中运行：%@";
+"Skipped %@: its settings folder is shared with this Mac, so set it up there instead." = "已跳过 %@：它的设置文件夹与这台 Mac 共享，请改在这台 Mac 上设置。";
+"It can reach this Mac." = "它能连到这台 Mac。";
+"Not set up in this container (a recreated container starts fresh). Set Up again." = "这个容器还没有设置（重新创建的容器会从头开始）。请重新设置。";
+"It can't reach this Mac at host.docker.internal. Is the app's token set? Tokens aren't passed to containers yet." = "它无法通过 host.docker.internal 连到这台 Mac。应用是否设置了令牌？目前令牌还不会传给容器。";
+"docker exited (%d)" = "docker 已退出（%d）";
+"Kind" = "类型";
+
+/* Enhanced display (experimental) */
+"Enhanced display (experimental)" = "增强显示（实验性）";
+"Also shows the running tool (“Running npm test”, “Editing Store.swift”), subagents, compacting, task progress and how long the last turn took. Only a tool's name and a short subject leave the machine: a file name, a command's first words, a host. Install the hooks again after changing this." = "额外显示正在使用的工具（“正在运行 npm test”、“正在编辑 Store.swift”）、子代理、压缩、任务进度以及上一轮用了多久。只会发送工具名和一个简短的对象：文件名、命令的前几个词或主机名。更改后请重新安装钩子。";
+"Install the hooks again (Hooks tab, and Set Up for remote machines) to apply this." = "请重新安装钩子（“钩子”标签页；远程机器请重新“设置”）以生效。";
+"enhanced" = "增强";
+"install again to match Enhanced display" = "请重新安装以匹配增强显示";
+"Compacting…" = "正在压缩…";
+"+1 agent" = "+1 个代理";
+"+%d agents" = "+%d 个代理";
+"%d/%d tasks" = "%d/%d 项任务";
+"for %@" = "用时 %@";
+"Running %@" = "正在运行 %@";
+"Running a command" = "正在运行命令";
+"Editing %@" = "正在编辑 %@";
+"Editing files" = "正在编辑文件";
+"Writing a file" = "正在写入文件";
+"Reading a file" = "正在读取文件";
+"Searching %@" = "正在搜索 %@";
+"Searching" = "正在搜索";
+"Fetching %@" = "正在获取 %@";
+"Fetching a page" = "正在获取网页";
+"Searching the web" = "正在搜索网络";
+"Starting agent %@" = "正在启动代理 %@";
+"Starting an agent" = "正在启动代理";
+"Updating tasks" = "正在更新任务";
+"Using %@" = "正在使用 %@";
+"Running" = "正在运行";
+"Editing" = "正在编辑";
+"Writing" = "正在写入";
+"Reading" = "正在读取";
+"Fetching" = "正在获取";
+"Using a tool" = "正在使用工具";

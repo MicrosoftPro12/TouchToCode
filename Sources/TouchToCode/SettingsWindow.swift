@@ -27,6 +27,13 @@ final class SettingsModel: ObservableObject {
         }
     }
     @Published var permissionSwitch: Bool { didSet { save(["permissionSwitch": permissionSwitch]) } }
+    @Published var enhancedDisplay: Bool {
+        didSet {
+            save(["enhancedDisplay": enhancedDisplay])
+            refreshHookStatus()
+            if !loading { note = L("Install the hooks again (Hooks tab, and Set Up for remote machines) to apply this.") }
+        }
+    }
     @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
     @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
     @Published var desktopOpacity: Double { didSet { save(["desktopOpacity": desktopOpacity]) } }
@@ -66,7 +73,12 @@ final class SettingsModel: ObservableObject {
         guard let scope else { claudeHookStatus = ""; codexHookStatus = ""; return }
         func status(_ t: HookInstaller.Tool) -> String {
             let file = HookFiles.file(for: t, scope: scope, home: home).path.replacingOccurrences(of: home.path, with: "~")
-            return HookFiles.isInstalled(t, scope: scope, home: home) ? LF("Installed in %@", file) : LF("Not installed · %@", file)
+            guard HookFiles.isInstalled(t, scope: scope, home: home) else { return LF("Not installed · %@", file) }
+            let enhanced = HookFiles.isEnhanced(t, scope: scope, home: home)
+            var text = LF("Installed in %@", file)
+            if enhanced { text += " · " + L("enhanced") }
+            if enhanced != enhancedDisplay { text += " · " + L("install again to match Enhanced display") }
+            return text
         }
         claudeHookStatus = status(.claude)
         codexHookStatus = status(.codex)
@@ -90,7 +102,8 @@ final class SettingsModel: ObservableObject {
             if !remove, TtcInstaller.state() == .notInstalled { try TtcInstaller.install() }
             var changed: [String] = []
             for t in tools {
-                let url = try HookFiles.apply(t, scope: scope, home: home, ttcPath: TtcInstaller.installed.path, remove: remove)
+                let url = try HookFiles.apply(t, scope: scope, home: home, ttcPath: TtcInstaller.installed.path,
+                                              remove: remove, enhanced: enhancedDisplay)
                 changed.append(url.path.replacingOccurrences(of: home.path, with: "~"))
             }
             let files = changed.joined(separator: L(" and "))
@@ -123,6 +136,7 @@ final class SettingsModel: ObservableObject {
         desktopOpacity = c.desktopOpacity
         shortcuts = c.shortcuts
         permissionSwitch = c.permissionSwitch
+        enhancedDisplay = c.enhancedDisplay
         switch c.claudeCacheMinutes {
         case 60: cacheChoice = .account
         case 5: cacheChoice = .apiKey
@@ -234,6 +248,7 @@ struct SettingsView: View {
 
     @ObservedObject var model: SettingsModel
     @ObservedObject var remotes: RemoteManager
+    @State private var newKind: RemoteMachine.Kind = .ssh
     @State private var newHost = ""
     let pane: Pane
     let copyClaude: () -> Void
@@ -276,6 +291,8 @@ struct SettingsView: View {
                     ForEach(AppLanguage.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
                 hint("Takes effect after restarting TouchToCode.")
+                Toggle("Enhanced display (experimental)", isOn: $model.enhancedDisplay)
+                hint("Also shows the running tool (“Running npm test”, “Editing Store.swift”), subagents, compacting, task progress and how long the last turn took. Only a tool's name and a short subject leave the machine: a file name, a command's first words, a host. Install the hooks again after changing this.")
             }
             section("Claude") {
                 Picker("Cache countdown", selection: $model.cacheChoice) {
@@ -415,7 +432,7 @@ struct SettingsView: View {
 
     private var remote: some View {
         VStack(alignment: .leading, spacing: 12) {
-            hint("Machines you reach over SSH. Set Up copies ttc there and installs the hooks; the app keeps a tunnel open so they report back. It uses your SSH keys and ~/.ssh/config; no password is stored or asked.")
+            hint("Machines you reach over SSH, and Docker containers on this Mac. Set Up copies ttc there and installs the hooks. SSH machines report back through a tunnel the app keeps open; containers reach this Mac directly. It uses your SSH keys and ~/.ssh/config; no password is stored or asked.")
             if remotes.machines.isEmpty {
                 Text("No machines yet.").foregroundColor(.secondary)
             }
@@ -424,49 +441,83 @@ struct SettingsView: View {
                 Divider()
             }
             HStack {
-                TextField(L("Host from ~/.ssh/config, or user@host"), text: $newHost).frame(width: 260)
-                Menu(L("SSH Hosts")) {
-                    ForEach(RemoteManager.sshConfigHosts(), id: \.self) { h in Button(h) { newHost = h } }
+                Picker(L("Kind"), selection: $newKind) {
+                    Text("SSH").tag(RemoteMachine.Kind.ssh)
+                    Text("Docker").tag(RemoteMachine.Kind.docker)
                 }
-                .frame(width: 110)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                .onChange(of: newKind) { k in if k == .docker { remotes.refreshContainers() } }
+                if newKind == .ssh {
+                    TextField(L("Host or user@host"), text: $newHost).frame(width: 150)
+                    Menu(L("SSH Hosts")) {
+                        ForEach(RemoteManager.sshConfigHosts(), id: \.self) { h in Button(h) { newHost = h } }
+                    }
+                    .frame(width: 110)
+                } else {
+                    TextField(L("Container, or user@container"), text: $newHost).frame(width: 150)
+                    Menu(L("Containers")) {
+                        if remotes.containers.isEmpty { Text("No running containers") }
+                        ForEach(remotes.containers, id: \.self) { c in Button(c) { newHost = c } }
+                        Divider()
+                        Button(L("Refresh")) { remotes.refreshContainers() }
+                    }
+                    .frame(width: 110)
+                }
                 Button("Add") {
                     let h = newHost.trimmingCharacters(in: .whitespaces)
-                    guard !h.isEmpty, !remotes.machines.contains(where: { $0.host == h }) else { return }
-                    remotes.machines.append(RemoteMachine(host: h))
+                    let m = RemoteMachine(host: h, kind: newKind)
+                    guard !h.isEmpty, !remotes.machines.contains(where: { $0.id == m.id }) else { return }
+                    remotes.machines.append(m)
                     newHost = ""
                 }
+                .fixedSize()
             }
         }
     }
 
     private func remoteRow(_ i: Int) -> some View {
         let m = remotes.machines[i]
+        let state = remotes.tunnels[m.id] ?? .off
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(verbatim: "🌐 \(m.name)").font(.headline)
+                Text(verbatim: (m.kind == .docker ? "🐳 " : "🌐 ") + m.name).font(.headline)
                 Text(m.host).foregroundColor(.secondary)
                 Spacer()
-                Text(tunnelText(remotes.tunnels[m.host] ?? .off)).font(.caption)
-                    .foregroundColor(remotes.tunnels[m.host] == .connected ? .green : .secondary)
+                Text(m.kind == .docker ? checkText(state) : tunnelText(state)).font(.caption)
+                    .foregroundColor(state == .connected ? .green : .secondary)
             }
             HStack {
                 Toggle("Claude Code", isOn: $remotes.machines[i].claude)
                 Toggle("Codex", isOn: $remotes.machines[i].codex)
-                Toggle(isOn: Binding(get: { remotes.machines[i].enabled }, set: { on in
-                    remotes.machines[i].enabled = on
-                    on ? remotes.startTunnel(remotes.machines[i]) : remotes.stopTunnel(m.host)
-                })) { Text("Connect") }
+                if m.kind == .ssh {
+                    Toggle(isOn: Binding(get: { remotes.machines[i].enabled }, set: { on in
+                        remotes.machines[i].enabled = on
+                        on ? remotes.startTunnel(remotes.machines[i]) : remotes.stopTunnel(m.id)
+                    })) { Text("Connect") }
+                }
                 Spacer()
+                if m.kind == .docker {
+                    Button("Check") { remotes.check(remotes.machines[i]) }
+                }
                 Button("Set Up") { remotes.setUp(remotes.machines[i]) }
                 Button("Remove") { remotes.remove(remotes.machines[i]) }
                 Button {
-                    remotes.stopTunnel(m.host)
+                    remotes.stopTunnel(m.id)
                     remotes.machines.remove(at: i)
                 } label: { Image(systemName: "trash") }
                 .help(L("Forget this machine"))
             }
-            .disabled(remotes.busy.contains(m.host))
-            if let note = remotes.notes[m.host] { hintText(note) }
+            .disabled(remotes.busy.contains(m.id))
+            if let note = remotes.notes[m.id] { hintText(note) }
+        }
+    }
+
+    private func checkText(_ s: RemoteManager.TunnelState) -> String {
+        switch s {
+        case .off: return L("Not checked")
+        case .connecting: return L("Checking…")
+        case .connected: return L("Reaches this Mac")
+        case .failed(let why): return why
         }
     }
 
@@ -579,6 +630,12 @@ final class SettingsWindowController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             tabs.selectedTabViewItemIndex = 2; sample("to-hooks", 24)
         }
+    }
+
+    /// Development: shows tab `index` (`--settings-pane N`).
+    func select(paneIndex index: Int) {
+        guard let tabs, tabs.tabViewItems.indices.contains(index) else { return }
+        tabs.selectedTabViewItemIndex = index
     }
 
     /// Development: writes the window (toolbar included) to a PNG, for checking the layout.

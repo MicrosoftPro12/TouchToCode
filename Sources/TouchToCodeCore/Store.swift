@@ -5,6 +5,8 @@ public final class Store {
     public struct Settings {
         public var sessionIdleTimeout: TimeInterval = 30 * 60
         public var sourceHideAfter: TimeInterval = 24 * 60 * 60
+        /// A subagent nothing was heard from for this long counts as gone (a missed SubagentStop).
+        public var subagentTimeout: TimeInterval = 10 * 60
         public init() {}
     }
 
@@ -61,11 +63,44 @@ public final class Store {
                     s.activity = a
                     s.activitySince = now
                 }
+                if let ev = u.hookEvent { applyDetail(ev, u, to: &s, now: now) }
                 source.sessions[id] = s
             }
         }
         sources[key] = source
         onChange?()
+    }
+
+    /// Enhanced display state. Subagent hooks carry the main session's id plus their own agent id:
+    /// they keep that subagent alive but never replace the main agent's tool.
+    private func applyDetail(_ ev: String, _ u: Update, to s: inout SessionState, now: Date) {
+        if let a = u.agentID {
+            if ev == "SubagentStop" { s.subagents[a] = nil } else { s.subagents[a] = now }
+        }
+        s.subagents = s.subagents.filter { now.timeIntervalSince($0.value) < settings.subagentTimeout }
+        guard u.agentID == nil || ev == "PreCompact" || ev == "PostCompact" else { return }
+        switch ev {
+        case "PreToolUse":
+            s.tool = u.tool
+            s.compacting = false
+            if let t = u.tasks { s.tasks = t }
+        case "PostToolUse":
+            s.tool = nil
+        case "PreCompact":
+            if u.agentID == nil { s.compacting = true }
+        case "PostCompact":
+            if u.agentID == nil { s.compacting = false }
+        case "UserPromptSubmit", "Stop", "Interrupt":
+            s.tool = nil
+            s.compacting = false
+        case "SessionStart":
+            s.tool = nil
+            s.compacting = false
+            s.subagents = [:]
+            s.tasks = nil
+        default:
+            break
+        }
     }
 
     /// Drops idle sessions and long-silent sources. Call it periodically.

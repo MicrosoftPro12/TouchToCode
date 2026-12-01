@@ -13,6 +13,12 @@ public struct Update {
     public var permissionMode: String?
     public var endsSession = false
     public var harness: Harness?
+    /// Enhanced display (collector's --enhanced): the hook event and what it was about.
+    public var hookEvent: String?
+    public var tool: ToolUse?
+    /// Set when the event comes from a subagent (its hooks carry the main session's id).
+    public var agentID: String?
+    public var tasks: TaskProgress?
 
     public init() {}
 }
@@ -115,7 +121,15 @@ public enum Parser {
         u.cwd = JSON.string(p["cwd"])
         u.model = JSON.string(p["model"])
         u.permissionMode = JSON.string(p["permission_mode"])
-        switch JSON.string(p["hook_event_name"]) {
+        u.hookEvent = JSON.string(p["hook_event_name"])
+        if let id = JSON.string(p["agent_id"]), !id.isEmpty { u.agentID = id }
+        if let name = JSON.string(p["tool"]), !name.isEmpty {
+            u.tool = ToolUse(name: name, subject: JSON.string(p["subject"]).flatMap { $0.isEmpty ? nil : $0 })
+        }
+        if let total = JSON.int(p["tasks_total"]), total > 0 {
+            u.tasks = TaskProgress(done: min(JSON.int(p["tasks_done"]) ?? 0, total), total: total)
+        }
+        switch u.hookEvent {
         case "UserPromptSubmit", "PostToolUse", "PreToolUse":
             u.activity = .working
         case "Stop", "Interrupt", "SessionStart":

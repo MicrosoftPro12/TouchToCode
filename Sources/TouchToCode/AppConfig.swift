@@ -24,6 +24,9 @@ struct AppConfig {
     /// Desktop window: "desktopOpacity" 0.4–1 (default 0.95), "desktopShortcut" off|ctrl-opt-space|ctrl-opt-t.
     var desktopOpacity: Double = 0.95
     var shortcuts = DesktopShortcuts()
+    /// "enhancedDisplay": true — experimental: show the running tool, subagents, compaction, task
+    /// progress and the last turn's length. Needs the hooks installed again (they add events).
+    var enhancedDisplay = false
 
     static func load() -> AppConfig {
         var c = AppConfig()
@@ -38,6 +41,7 @@ struct AppConfig {
             c.language = AppLanguage(setting: obj["language"])
             if let o = obj["desktopOpacity"] as? Double { c.desktopOpacity = min(max(o, 0.4), 1) }
             c.shortcuts = DesktopShortcuts(config: obj)
+            c.enhancedDisplay = (obj["enhancedDisplay"] as? Bool) ?? false
         }
         if let env = ProcessInfo.processInfo.environment["TTC_PORT"], let p = UInt16(env) { c.port = p }
         if let env = ProcessInfo.processInfo.environment["TTC_USAGE_DISPLAY"] { c.usageDisplay = UsageDisplay(setting: env) }

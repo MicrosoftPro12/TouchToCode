@@ -16,6 +16,15 @@ public enum HookInstaller {
         }
     }
 
+    /// Extra events for the enhanced display (experimental). Codex also reports when compaction
+    /// ends; for Claude the next event clears it.
+    public static func enhancedEvents(_ tool: Tool) -> [String] {
+        switch tool {
+        case .claude: return ["PreToolUse", "SubagentStart", "SubagentStop", "PreCompact"]
+        case .codex: return ["PreToolUse", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"]
+        }
+    }
+
     static func entry(_ command: String, ask: Bool) -> [String: Any] {
         var hook: [String: Any] = ["type": "command", "command": command]
         if ask {
@@ -32,17 +41,30 @@ public enum HookInstaller {
 
     static func isOurCommand(_ command: String?) -> Bool { command?.contains(marker) == true }
 
+    /// Whether our hooks there send the enhanced display's details.
+    public static func isEnhanced(_ settings: [String: Any]) -> Bool {
+        guard let hooks = settings["hooks"] as? [String: Any] else { return false }
+        return (hooks["PreToolUse"] as? [Any])?.contains { entry in
+            isOurs(entry) && ((entry as? [String: Any])?["hooks"] as? [Any])?.contains {
+                (($0 as? [String: Any])?["command"] as? String)?.hasSuffix("--enhanced") == true
+            } == true
+        } == true
+    }
+
     public static func isInstalled(_ settings: [String: Any]) -> Bool {
         guard let hooks = settings["hooks"] as? [String: Any] else { return false }
         return hooks.values.contains { ($0 as? [Any])?.contains(where: isOurs) == true }
     }
 
-    public static func install(into settings: [String: Any], tool: Tool, ttcPath: String) -> [String: Any] {
+    /// `enhanced` adds the enhanced display's events and has ttc send their details.
+    public static func install(into settings: [String: Any], tool: Tool, ttcPath: String,
+                               enhanced: Bool = false) -> [String: Any] {
         var s = uninstallHooks(from: settings)
         var hooks = s["hooks"] as? [String: Any] ?? [:]
         let agent = tool.rawValue
-        for event in events(tool) {
-            hooks[event] = (hooks[event] as? [Any] ?? []) + [entry("\(ttcPath) hook --agent \(agent)", ask: false)]
+        let command = "\(ttcPath) hook --agent \(agent)" + (enhanced ? " --enhanced" : "")
+        for event in events(tool) + (enhanced ? enhancedEvents(tool) : []) {
+            hooks[event] = (hooks[event] as? [Any] ?? []) + [entry(command, ask: false)]
         }
         hooks["PermissionRequest"] = (hooks["PermissionRequest"] as? [Any] ?? []) + [entry("\(ttcPath) ask --agent \(agent)", ask: true)]
         s["hooks"] = hooks
@@ -113,6 +135,10 @@ public enum HookFiles {
         }
     }
 
+    public static func isEnhanced(_ tool: HookInstaller.Tool, scope: Scope, home: URL) -> Bool {
+        (try? read(file(for: tool, scope: scope, home: home))).map(HookInstaller.isEnhanced) ?? false
+    }
+
     public static func isInstalled(_ tool: HookInstaller.Tool, scope: Scope, home: URL) -> Bool {
         (try? read(file(for: tool, scope: scope, home: home))).map(HookInstaller.isInstalled) ?? false
     }
@@ -120,13 +146,13 @@ public enum HookFiles {
     /// Installs (or with `remove`, removes) the hooks. Returns the file it changed.
     @discardableResult
     public static func apply(_ tool: HookInstaller.Tool, scope: Scope, home: URL, ttcPath: String,
-                             remove: Bool = false) throws -> URL {
+                             remove: Bool = false, enhanced: Bool = false) throws -> URL {
         let url = file(for: tool, scope: scope, home: home)
         let current = try read(url)
         if remove, !HookInstaller.isInstalled(current), (current["statusLine"] as? [String: Any]) == nil { return url }
         let updated = remove
             ? HookInstaller.uninstall(from: current, tool: tool)
-            : HookInstaller.install(into: current, tool: tool, ttcPath: ttcPath)
+            : HookInstaller.install(into: current, tool: tool, ttcPath: ttcPath, enhanced: enhanced)
 
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

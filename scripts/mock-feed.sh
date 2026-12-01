@@ -11,6 +11,24 @@
 #   scripts/mock-feed.sh end      ends every mock session (SessionEnd)
 #   scripts/mock-feed.sh state    prints what the app would show (GET /v1/state)
 #
+# These go through the real collector (collectors/ttc), as Claude Code / Codex hooks would.
+# AGENT is claude (session mock-c1) or codex (session mock-x1), both local; run `demo` first.
+#   scripts/mock-feed.sh tool AGENT TOOL [ARG]   a tool starts (enhanced display), e.g.
+#                                 tool claude Bash "npm test"   tool codex apply_patch src/lib.rs
+#                                 tool claude Edit Sources/App.swift   tool claude WebFetch https://x.dev/a
+#                                 tool codex mcp__github__search_issues
+#   scripts/mock-feed.sh done AGENT              the tool finished (PostToolUse)
+#   scripts/mock-feed.sh tasks AGENT DONE TOTAL  task list (Claude TodoWrite / Codex update_plan)
+#   scripts/mock-feed.sh agents AGENT N          N subagents start; `agents AGENT 0` stops them
+#   scripts/mock-feed.sh compact AGENT [end]     compaction starts (or ends)
+#   scripts/mock-feed.sh prompt|stop AGENT       a turn starts / ends
+#   scripts/mock-feed.sh ask [bash|edit|plan|codex] [TIMEOUT]
+#                                 a permission ask; waits like the hook does and prints what
+#                                 the agent would receive (nothing = ask in the terminal)
+#   scripts/mock-feed.sh answer allow|deny|terminal   answers it (app started with TTC_DEBUG=1)
+#   scripts/mock-feed.sh story [AGENT]           a whole turn over ~30 s: tasks, tools,
+#                                 subagents, compaction, an ask (answer it), then idle
+#
 # TTC_URL (default http://127.0.0.1:47800) and TTC_TOKEN work as in collectors/ttc.
 
 URL=${TTC_URL:-http://127.0.0.1:47800}
@@ -50,7 +68,97 @@ H_CLAUDE_DOCKER='{"entrypoint":"cli","term":"","container":true,"ssh":false}'
 H_CODEX='{"originator":"codex_cli_rs","source":"cli","term":"iTerm.app","container":false,"ssh":false}'
 H_CODEX_SSH='{"originator":"codex_cli_rs","source":"cli","term":"","container":false,"ssh":true}'
 
+TTC="$(cd "$(dirname "$0")/.." && pwd)/collectors/ttc"
+
+# hook AGENT EXTRA_JSON_FIELDS — one hook event through the real collector (enhanced).
+hook() {
+  agent=$1
+  if [ "$agent" = codex ]; then sid=mock-x1 cwd=/Users/me/api; else sid=mock-c1 cwd=/Users/me/my-proj; fi
+  printf '{"session_id":"%s","cwd":"%s","model":"mock","permission_mode":"default",%s}' "$sid" "$cwd" "$2" |
+    TTC_URL=$URL TTC_ORIGIN=$HOST sh "$TTC" hook --agent "$agent" --enhanced
+  sleep 0.2   # ttc sends in the background; keep events in order
+}
+
+ev() { hook "$1" "\"hook_event_name\":\"$2\"${3:+,$3}"; }
+
+tool_input() { # TOOL ARG
+  case "$1" in
+    Bash) printf '{"command":"%s"}' "${2:-make test}" ;;
+    apply_patch) printf '{"command":"*** Begin Patch\\n*** Update File: %s\\n@@\\n-a\\n+b\\n*** End Patch"}' "${2:-src/lib.rs}" ;;
+    Read|Edit|Write|MultiEdit) printf '{"file_path":"/Users/me/my-proj/%s"}' "${2:-README.md}" ;;
+    Grep|Glob) printf '{"pattern":"%s"}' "${2:-TODO}" ;;
+    WebFetch) printf '{"url":"%s"}' "${2:-https://example.com/docs}" ;;
+    Task|Agent) printf '{"subagent_type":"%s","prompt":"secret"}' "${2:-Explore}" ;;
+    spawn_agent) printf '{"agent_type":"%s","message":"secret"}' "${2:-explorer}" ;;
+    *) printf '{}' ;;
+  esac
+}
+
+tasks_json() { # AGENT DONE TOTAL
+  i=1 items=""
+  while [ "$i" -le "$3" ]; do
+    if [ "$i" -le "$2" ]; then st=completed; elif [ "$i" -eq $(($2 + 1)) ]; then st=in_progress; else st=pending; fi
+    if [ "$1" = codex ]; then item=$(printf '{"step":"Step %s","status":"%s"}' "$i" "$st")
+    else item=$(printf '{"content":"Step %s","status":"%s","activeForm":"Doing step %s"}' "$i" "$st" "$i"); fi
+    items="$items${items:+,}$item"
+    i=$((i + 1))
+  done
+  if [ "$1" = codex ]; then printf '"tool_name":"update_plan","tool_input":{"plan":[%s]}' "$items"
+  else printf '"tool_name":"TodoWrite","tool_input":{"todos":[%s]}' "$items"; fi
+}
+
+ask() { # KIND TIMEOUT
+  case "$1" in
+    codex) agent=codex sid=mock-x1 cwd=/Users/me/api body='"tool_name":"Bash","tool_input":{"command":"rm -rf build && make release"}' ;;
+    edit) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"Edit","tool_input":{"file_path":"/Users/me/my-proj/Sources/App.swift","old_string":"a","new_string":"b"}' ;;
+    plan) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"ExitPlanMode","tool_input":{"plan":"Add OAuth login\n1. Add the provider\n2. Store tokens in the Keychain"}' ;;
+    *) agent=claude sid=mock-c1 cwd=/Users/me/my-proj body='"tool_name":"Bash","tool_input":{"command":"git push --force origin main","description":"Push"}' ;;
+  esac
+  printf '{"session_id":"%s","hook_event_name":"PermissionRequest","cwd":"%s","permission_mode":"default",%s}' "$sid" "$cwd" "$body" |
+    TTC_URL=$URL TTC_ORIGIN=$HOST TTC_ASK_TIMEOUT=${2:-20} sh "$TTC" ask --agent "$agent"
+}
+
+AGENT_ARG=${2:-claude}
 case "${1:-demo}" in
+  tool) [ -n "${3:-}" ] || { echo "usage: tool AGENT TOOL [ARG]" >&2; exit 1; }
+    ev "$AGENT_ARG" PreToolUse "\"tool_name\":\"$3\",\"tool_input\":$(tool_input "$3" "${4:-}")" ;;
+  done) ev "$AGENT_ARG" PostToolUse '"tool_name":"Bash"' ;;
+  tasks) ev "$AGENT_ARG" PreToolUse "$(tasks_json "$AGENT_ARG" "${3:-1}" "${4:-4}")" ;;
+  agents)
+    n=${3:-2} i=1
+    if [ "$n" -eq 0 ]; then
+      for i in 1 2 3 4 5 6; do ev "$AGENT_ARG" SubagentStop "\"agent_id\":\"mock-a$i\",\"agent_type\":\"explorer\""; done
+    else
+      while [ "$i" -le "$n" ]; do ev "$AGENT_ARG" SubagentStart "\"agent_id\":\"mock-a$i\",\"agent_type\":\"explorer\""; i=$((i + 1)); done
+    fi ;;
+  compact) if [ "${3:-}" = end ]; then ev "$AGENT_ARG" PostCompact '"trigger":"auto"'; else ev "$AGENT_ARG" PreCompact '"trigger":"auto"'; fi ;;
+  prompt) ev "$AGENT_ARG" UserPromptSubmit ;;
+  stop) ev "$AGENT_ARG" Stop ;;
+  ask) out=$(ask "${2:-bash}" "${3:-20}"); echo "${out:-(no answer: the agent asks in the terminal)}" ;;
+  answer) curl -s -o /dev/null -w '%{http_code}\n' -X POST "$URL/v1/debug/answer/${2:-allow}" ;;
+  story)
+    a=$AGENT_ARG
+    if [ "$a" = codex ]; then edit=apply_patch sub=spawn_agent; else edit=Edit sub=Task; fi
+    say() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$1"; }
+    say "prompt";                  ev $a UserPromptSubmit; sleep 2
+    say "tasks 0/4";               ev $a PreToolUse "$(tasks_json $a 0 4)"; ev $a PostToolUse; sleep 2
+    say "read";                    ev $a PreToolUse "\"tool_name\":\"Read\",\"tool_input\":$(tool_input Read Sources/Store.swift)"; sleep 3; ev $a PostToolUse
+    say "subagents x2";            ev $a PreToolUse "\"tool_name\":\"$sub\",\"tool_input\":$(tool_input $sub)"
+                                   ev $a SubagentStart '"agent_id":"mock-a1","agent_type":"explorer"'
+                                   ev $a SubagentStart '"agent_id":"mock-a2","agent_type":"explorer"'; ev $a PostToolUse; sleep 3
+    say "edit + tasks 1/4";        ev $a PreToolUse "$(tasks_json $a 1 4)"; ev $a PostToolUse
+                                   ev $a PreToolUse "\"tool_name\":\"$edit\",\"tool_input\":$(tool_input $edit Sources/Store.swift)"; sleep 3; ev $a PostToolUse
+    say "one subagent done";       ev $a SubagentStop '"agent_id":"mock-a1","agent_type":"explorer"'; sleep 2
+    say "compacting";              ev $a PreCompact '"trigger":"auto"'; sleep 3
+    [ "$a" = codex ] && ev $a PostCompact '"trigger":"auto"'
+    say "bash + tasks 3/4";        ev $a PreToolUse "$(tasks_json $a 3 4)"; ev $a PostToolUse
+                                   ev $a PreToolUse "\"tool_name\":\"Bash\",\"tool_input\":$(tool_input Bash 'swift test --parallel')"; sleep 3; ev $a PostToolUse
+    say "ask (answer it, or wait 15 s)"
+    if [ "$a" = codex ]; then out=$(ask codex 15); else out=$(ask bash 15); fi
+    say "answer: ${out:-(terminal)}"
+    say "last subagent done";      ev $a SubagentStop '"agent_id":"mock-a2","agent_type":"explorer"'
+    say "tasks 4/4, stop";         ev $a PreToolUse "$(tasks_json $a 4 4)"; ev $a PostToolUse; sleep 1; ev $a Stop
+    ;;
   demo)
     post "$(claude_report "$HOST" mock-c1 "$H_CLAUDE" 58 22 $((NOW + 4320)) 41 $((NOW + 3 * 86400)) /Users/me/my-proj)"
     post "$(status claude "$HOST" mock-c1 "$H_CLAUDE" UserPromptSubmit /Users/me/my-proj plan)"
@@ -98,5 +206,5 @@ case "${1:-demo}" in
     if [ -n "${TTC_TOKEN:-}" ]; then curl -s -H "X-TTC-Token: $TTC_TOKEN" "$URL/v1/state"; else curl -s "$URL/v1/state"; fi
     echo
     ;;
-  *) sed -n '2,14p' "$0" ;;
+  *) sed -n '2,34p' "$0" ;;
 esac

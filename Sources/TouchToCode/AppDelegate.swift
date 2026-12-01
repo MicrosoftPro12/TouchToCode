@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             serverState = .failed(error.localizedDescription)
         }
 
+        touchBar.enhancedDisplay = config.enhancedDisplay
         touchBar.install()
         setUpStatusItem()
 
@@ -117,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let out = URL(fileURLWithPath: args[i + 1])
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.openSettings(activate: false)
+                if let j = args.firstIndex(of: "--settings-pane"), args.indices.contains(j + 1), let n = Int(args[j + 1]) {
+                    self?.settingsWindow.select(paneIndex: n)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.settingsWindow.snapshot(to: out) }
             }
         }

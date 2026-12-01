@@ -76,6 +76,20 @@ final class TitleSlotView: NSView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Makes the whole slot tappable (an invisible button on top; gesture recognizers don't get
+    /// Touch Bar taps here).
+    func onTap(_ action: @escaping () -> Void) {
+        let b = BarButton(NSAttributedString(string: ""), action: action)
+        b.isBordered = false
+        b.isTransparent = true
+        b.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(b)
+        NSLayoutConstraint.activate([
+            b.leadingAnchor.constraint(equalTo: leadingAnchor), b.trailingAnchor.constraint(equalTo: trailingAnchor),
+            b.topAnchor.constraint(equalTo: topAnchor), b.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
     func showTitle(animated: Bool, duration: TimeInterval) {
         set(titleAlpha: 1, animated: animated, duration: duration)
     }
@@ -117,6 +131,10 @@ final class ActivityLabel: NSView {
     private var agent: Agent = .codex
     private var activity: Activity = .idle
     private var verb: String?
+    /// Enhanced display: while working, what it's doing ("Running npm test") replaces the verb.
+    private var doing: String?
+    /// `doing` is a revealed subject (a file name…): shown as is, without Claude's "…".
+    private var plain = false
 
     static func make() -> ActivityLabel { ActivityLabel(frame: .zero) }
 
@@ -149,10 +167,13 @@ final class ActivityLabel: NSView {
     var attributedStringValue: NSAttributedString { text.attributedStringValue }
 
     /// `verb` is the current working stretch's verb, or nil if the session hasn't worked yet.
-    func configure(agent: Agent, activity: Activity, verb: String?) {
+    func configure(agent: Agent, activity: Activity, verb: String?, doing: String? = nil, plain: Bool = false) {
+        self.plain = plain
         self.agent = agent
         self.activity = activity
         self.verb = verb
+        // Claude's label adds its own "…"; Codex's has none, like "Working".
+        self.doing = plain ? doing : doing.map { $0.hasSuffix("…") ? String($0.dropLast()) : $0 }
         // A fixed slot for the starburst (Claude only), so changing frames never move the label.
         glyphWidth.constant = agent == .claude ? 20 : 0
         render()
@@ -164,11 +185,12 @@ final class ActivityLabel: NSView {
         switch (agent, activity) {
         case (.codex, .working):
             glyph.stringValue = ""
-            text.attributedStringValue = Self.sweep("Working", elapsed: t)
+            text.attributedStringValue = Self.sweep(doing ?? "Working", elapsed: t)
         case (.claude, .working):
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.glyph(elapsed: t), Self.rgb(ClaudeIndicator.base))],
                                                             font: Theme.monoFont)
-            text.attributedStringValue = Self.claudeSweep("\(verb ?? ClaudeIndicator.bundledVerbs[0])…", elapsed: t)
+            let label = doing ?? verb ?? ClaudeIndicator.bundledVerbs[0]
+            text.attributedStringValue = Self.claudeSweep(plain ? label : label + "…", elapsed: t)
         case (.claude, .needsInput):
             glyph.attributedStringValue = Theme.attributed([(ClaudeIndicator.restingGlyph, Theme.warning)], font: Theme.monoFont)
             text.attributedStringValue = Theme.attributed([(L("Asking…"), Theme.warning)], font: Theme.monoFont)

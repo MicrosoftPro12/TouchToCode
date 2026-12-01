@@ -4,7 +4,11 @@
 # never blocks the tool for long, and always exits 0.
 #
 #   ttc statusline                Claude Code status line command (reads JSON on stdin)
-#   ttc hook --agent claude|codex Claude Code / Codex hook command (reads hook JSON on stdin)
+#   ttc hook --agent claude|codex [--enhanced]
+#                                 Claude Code / Codex hook command (reads hook JSON on stdin).
+#                                 --enhanced also sends the tool's name and a short subject (a file
+#                                 name, a command's first word or two, a host), subagent ids and
+#                                 task counts. Never whole commands, paths, prompts or task text.
 #   ttc ask --agent claude|codex  PermissionRequest hook: asks on the Touch Bar, prints the answer
 #   ttc version
 #
@@ -127,11 +131,50 @@ cmd_statusline() {
   fi
 }
 
+# Short, non-sensitive subject for a tool call: tool_subject TOOL < hook input
+tool_subject() {
+  in=$(cat)
+  case "$1" in
+    Bash)
+      cmd=$(printf '%s' "$in" | field command)
+      set -f
+      # shellcheck disable=SC2086
+      set -- $cmd
+      set +f
+      w=${1:-}; w=${w##*/}
+      case "${2:-}" in ""|*[!a-z-]*) ;; *) w="$w $2" ;; esac
+      printf '%s' "$w" ;;
+    apply_patch)
+      printf '%s' "$in" | grep -oE '\*\*\* (Update|Add|Delete) File: [^\\"]+' | head -n 1 | sed 's#.*File: ##; s#.*/##' ;;
+    Read|Edit|Write|MultiEdit)
+      printf '%s' "$in" | field file_path | sed 's#.*/##' ;;
+    NotebookEdit)
+      printf '%s' "$in" | field notebook_path | sed 's#.*/##' ;;
+    Grep|Glob)
+      printf '%s' "$in" | field pattern | cut -c1-30 ;;
+    WebFetch)
+      printf '%s' "$in" | field url | sed 's#^[A-Za-z]*://##; s#[/:?].*##' ;;
+    Task|Agent)
+      printf '%s' "$in" | field subagent_type ;;
+    spawn_agent)
+      printf '%s' "$in" | field agent_type ;;
+  esac
+}
+
+# Task counts from Claude's TodoWrite or Codex's update_plan: "done total" (statuses only).
+task_counts() {
+  in=$(cat)
+  total=$(printf '%s' "$in" | grep -oE '"status"[[:space:]]*:[[:space:]]*"(pending|in_progress|completed)"' | wc -l | tr -d ' ')
+  done=$(printf '%s' "$in" | grep -oE '"status"[[:space:]]*:[[:space:]]*"completed"' | wc -l | tr -d ' ')
+  printf '%s %s' "${done:-0}" "${total:-0}"
+}
+
 cmd_hook() {
-  agent=""
+  agent="" enhanced=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --agent) agent=${2:-}; shift 2 ;;
+      --enhanced) enhanced=1; shift ;;
       *) shift ;;
     esac
   done
@@ -143,11 +186,24 @@ cmd_hook() {
       "$(clean "$(printf '%s' "$input" | field permission_mode)")" >> "$TTC_HOOK_LOG" 2>/dev/null
   fi
   # Hook input also carries prompts and tool output. Send only what the app uses.
-  status=$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","model":"%s","permission_mode":"%s","notification_type":"%s"}' \
+  extra=""
+  if [ -n "$enhanced" ]; then
+    tool=$(clean "$(printf '%s' "$input" | field tool_name)")
+    subject="" counts="0 0"
+    if [ "$event" = "PreToolUse" ]; then
+      subject=$(printf '%s' "$input" | tool_subject "$tool")
+      case "$tool" in TodoWrite|update_plan) counts=$(printf '%s' "$input" | task_counts) ;; esac
+    fi
+    extra=$(printf ',"tool":"%s","subject":"%s","agent_id":"%s","agent_type":"%s","tasks_done":%s,"tasks_total":%s' \
+      "$tool" "$(clean "$subject" | cut -c1-40)" \
+      "$(clean "$(printf '%s' "$input" | field agent_id)")" "$(clean "$(printf '%s' "$input" | field agent_type)")" \
+      "${counts% *}" "${counts#* }")
+  fi
+  status=$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","model":"%s","permission_mode":"%s","notification_type":"%s"%s}' \
     "$(clean "$event")" "$(clean "$session")" \
     "$(clean "$(printf '%s' "$input" | field cwd)")" "$(clean "$(printf '%s' "$input" | field model)")" \
     "$(clean "$(printf '%s' "$input" | field permission_mode)")" \
-    "$(clean "$(printf '%s' "$input" | field notification_type)")")
+    "$(clean "$(printf '%s' "$input" | field notification_type)")" "$extra")
 
   case "$agent" in
     claude)
@@ -173,6 +229,6 @@ case "${1:-}" in
   hook) shift; cmd_hook "$@" ;;
   ask) shift; cmd_ask "$@" ;;
   version) echo "ttc $TTC_VERSION" ;;
-  *) echo "usage: ttc statusline | ttc hook --agent claude|codex | ttc ask --agent claude|codex | ttc version" >&2 ;;
+  *) echo "usage: ttc statusline | ttc hook --agent claude|codex [--enhanced] | ttc ask --agent claude|codex | ttc version" >&2 ;;
 esac
 exit 0

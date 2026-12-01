@@ -83,6 +83,12 @@ public struct SessionState: Sendable {
     /// When the session last stopped working (its last request). Starts the cache countdown.
     public var workEndedAt: Date?
     public var lastSeen: Date
+    /// Enhanced display: the main agent's running tool, live subagents (id → last heard),
+    /// compaction in progress, and the latest task list's progress.
+    public var tool: ToolUse?
+    public var subagents: [String: Date] = [:]
+    public var compacting = false
+    public var tasks: TaskProgress?
 
     public init(id: String, now: Date) {
         self.id = id
@@ -95,6 +101,20 @@ public struct SessionState: Sendable {
         guard let cwd, !cwd.isEmpty else { return String(id.prefix(6)) }
         return (cwd as NSString).lastPathComponent
     }
+}
+
+/// A tool call as the collector reports it: the tool's name and a short subject
+/// ("npm test", "Store.swift", "github.com"), never the whole input.
+public struct ToolUse: Equatable, Sendable {
+    public let name: String
+    public let subject: String?
+    public init(name: String, subject: String?) { self.name = name; self.subject = subject }
+}
+
+public struct TaskProgress: Equatable, Sendable {
+    public let done: Int
+    public let total: Int
+    public init(done: Int, total: Int) { self.done = done; self.total = total }
 }
 
 public struct EndedSession: Equatable, Sendable {

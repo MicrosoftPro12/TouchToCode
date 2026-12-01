@@ -55,6 +55,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// fades out to the activity label (the sweep already says which agent it is).
     private var pageEnteredAt: Date?
     private weak var titleSlot: TitleSlotView?
+    /// Enhanced display: tapping the activity shows the tool's full text ("Editing
+    /// TouchBarController.swift") until this time, instead of just "Editing".
+    private var revealUntil: Date?
+    static let revealDuration: TimeInterval = 4
     static let titleFadeIn: TimeInterval = 0.25
     static let titleHold: TimeInterval = 1.4
     static let titleFadeOut: TimeInterval = 0.45
@@ -160,10 +164,13 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     static let modeSwitchWait: TimeInterval = 10
 
     private var cacheTTL: TimeInterval
+    /// Experimental: the running tool, subagents, compaction, tasks, last turn's length.
+    var enhancedDisplay = false
 
     /// Applies changed settings at once (from the Settings window).
     func apply(_ config: AppConfig) {
         usageDisplay = config.usageDisplay
+        enhancedDisplay = config.enhancedDisplay
         permissionSwitch = config.permissionSwitch
         cacheTTL = config.claudeCacheMinutes * 60
         claudeVerbs = Self.loadVerbs()
@@ -185,7 +192,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         // The Touch Bar hides an item wider than the space it has, so cap the width;
         // only the page title is allowed to truncate.
         content.translatesAutoresizingMaskIntoConstraints = false
-        content.widthAnchor.constraint(lessThanOrEqualToConstant: 900).isActive = true
+        content.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxPageWidth).isActive = true
         pan.target = self
         pan.action = #selector(panned(_:))
         pan.allowedTouchTypes = .direct
@@ -494,7 +501,22 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let verb: String? = p.key.agent == .codex
             ? p.workingSince.map { _ in "Working" }
             : p.sessionID.flatMap { id in p.workingSince.map { ClaudeIndicator.verb(for: id, since: $0, from: claudeVerbs) } }
-        activity.configure(agent: p.key.agent, activity: p.activity, verb: verb)
+        // Enhanced display: the action alone ("Editing…"); a tap shows just its subject
+        // ("TouchBarController.swift") for a few seconds instead.
+        let revealing = (revealUntil ?? .distantPast) > Date()
+        var doing: String?, subjectShown = false
+        if enhancedDisplay, p.activity == .working {
+            if p.detail.compacting { doing = L("Compacting…") }
+            else if let tool = p.detail.tool {
+                if revealing, let subject = tool.subject {
+                    doing = subject.count > 30 ? String(subject.prefix(29)) + "…" : subject
+                    subjectShown = true
+                } else {
+                    doing = tool.shortLabel
+                }
+            }
+        }
+        activity.configure(agent: p.key.agent, activity: p.activity, verb: verb, doing: doing, plain: subjectShown)
         activityLabels.append(activity)
 
         let slot = TitleSlotView(title: titleText, activity: activity)
@@ -506,7 +528,25 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             slot.showActivity(animated: false, duration: 0)
         }
         titleSlot = slot
+        if enhancedDisplay, p.activity == .working, !p.detail.compacting, p.detail.tool?.subject != nil {
+            slot.onTap { [weak self] in self?.activityTapped() }
+        }
         content.addArrangedSubview(slot)
+        if enhancedDisplay, p.activity != .needsInput {
+            // While working, the tool is in the activity itself ("✻ Running npm test…").
+            // When idle: "Cooked" + "for 2m 10s". Counts follow: "+2 agents · 3/7 tasks".
+            if p.activity == .idle, let primary = p.detail.primary(activity: .idle) {
+                let l = NSTextField.barLabel()
+                l.attributedStringValue = Theme.attributed([(primary, Theme.dim)], font: Theme.smallFont)
+                content.addArrangedSubview(l)
+            }
+            let counts = p.detail.counts
+            if !counts.isEmpty {
+                let l = NSTextField.barLabel()
+                l.attributedStringValue = Theme.attributed([(counts.joined(separator: " · "), Theme.text)], font: Theme.smallFont)
+                content.addArrangedSubview(l)
+            }
+        }
 
         if let name = p.sessionName {
             let more = p.sessionCount > 1 ? " (\(p.sessionCount))" : ""
@@ -527,8 +567,22 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         // Claude calls its 5-hour window the "session" limit; Codex just says 5h.
         let fiveHourName = p.key.agent == .claude ? L("Session") : "5h"
         content.addArrangedSubview(metric(L("Context"), p.contextPercent, rule.level(used: p.contextPercent), conv, countdown: nil))
-        if let w = p.fiveHour { content.addArrangedSubview(metric(fiveHourName, w.percent, rule.level(used: w.percent), conv, countdown: w)) }
-        if let w = p.weekly { content.addArrangedSubview(metric(L("Weekly"), w.percent, rule.level(used: w.percent), conv, countdown: w)) }
+        // When the page is too wide, the reset times go first: Weekly's, then Session's.
+        var five: NSView?, week: NSView?
+        if let w = p.fiveHour { five = metric(fiveHourName, w.percent, rule.level(used: w.percent), conv, countdown: w); content.addArrangedSubview(five!) }
+        if let w = p.weekly { week = metric(L("Weekly"), w.percent, rule.level(used: w.percent), conv, countdown: w); content.addArrangedSubview(week!) }
+        for step in 0..<2 where naturalWidth > Self.comfortableWidth {
+            if step == 0, let old = week, let w = p.weekly {
+                let new = metric(L("Weekly"), w.percent, rule.level(used: w.percent), conv, countdown: nil)
+                content.insertArrangedSubview(new, at: content.arrangedSubviews.firstIndex(of: old)!)
+                content.removeArrangedSubview(old); old.removeFromSuperview()
+            }
+            if step == 1, let old = five, let w = p.fiveHour {
+                let new = metric(fiveHourName, w.percent, rule.level(used: w.percent), conv, countdown: nil)
+                content.insertArrangedSubview(new, at: content.arrangedSubviews.firstIndex(of: old)!)
+                content.removeArrangedSubview(old); old.removeFromSuperview()
+            }
+        }
 
         if let stale = p.staleFor {
             let l = NSTextField.barLabel()
@@ -599,6 +653,30 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     /// "ctx ━━━○── 58%", "5h ━○──── 22% ⟳1h11m": label, slider-style meter, value, countdown.
     /// `usedPct` is always the used percentage; `conv` decides whether it shows as used or left.
+    static let maxPageWidth: CGFloat = 900
+    /// What fits beside ✕ and › without squeezing labels; past it the reset times go.
+    static let comfortableWidth: CGFloat = 850
+
+    /// Shows the tool's subject instead of its action for a few seconds (tap again to go back).
+    private func activityTapped() {
+        let showing = (revealUntil ?? .distantPast) > Date()
+        let until = Date().addingTimeInterval(Self.revealDuration)
+        revealUntil = showing ? nil : until
+        rebuild()
+        guard !showing else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.revealDuration + 0.05) { [weak self] in
+            guard let self, self.revealUntil == until else { return }
+            self.revealUntil = nil
+            if self.isPresented { self.rebuild() }
+        }
+    }
+
+    /// The width the page's items want (before the cap squeezes them).
+    private var naturalWidth: CGFloat {
+        let views = content.arrangedSubviews.filter { !$0.isHidden }
+        return views.reduce(0) { $0 + $1.fittingSize.width } + content.spacing * CGFloat(max(views.count - 1, 0))
+    }
+
     private func metric(_ name: String, _ usedPct: Double?, _ level: Level, _ conv: UsageConvention,
                         countdown w: WindowDisplay?) -> NSView {
         let pct = conv.shown(usedPct)
@@ -614,7 +692,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
         value.attributedStringValue = Theme.attributed(parts)
 
-        let meter = MeterView(percent: pct, color: Theme.color(level))
+        // Enhanced display needs room for the tool and counts, so its meters are shorter.
+        let meter = MeterView(percent: pct, color: Theme.color(level), width: enhancedDisplay ? 48 : 80)
         let row = NSStackView(views: [label, meter, value])
         row.orientation = .horizontal
         row.spacing = 4

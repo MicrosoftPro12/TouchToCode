@@ -706,21 +706,115 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(m.name, "build-01")
         XCTAssertEqual(RemoteMachine(json: m.json), m)
         XCTAssertEqual(RemoteMachine.list(from: ["remotes": [["host": "devbox", "port": 47801], ["nope": 1]]]).map(\.port), [47801])
-        XCTAssertTrue(m.ttcCommand.contains(HookInstaller.marker))
-        XCTAssertTrue(m.ttcCommand.hasPrefix("TTC_ORIGIN='build-01' TTC_URL=http://127.0.0.1:47800 "))
+        XCTAssertTrue(m.ttcCommand(appPort: 47800).contains(HookInstaller.marker))
+        XCTAssertTrue(m.ttcCommand(appPort: 1).hasPrefix("TTC_ORIGIN='build-01' TTC_URL='http://127.0.0.1:47800' "))
+        XCTAssertEqual(m.kind, .ssh)
+        XCTAssertEqual(m.runArguments("true").suffix(2), ["me@build-01.example.com", "true"])
+    }
+
+    func testDockerMachine() {
+        var d = RemoteMachine(host: "node@web", kind: .docker)
+        XCTAssertEqual(d.name, "web")
+        XCTAssertEqual(d.container, "web")
+        XCTAssertEqual(d.dockerUser, "node")
+        XCTAssertEqual(d.id, "docker:node@web")
+        XCTAssertEqual(d.runArguments("echo hi"), ["exec", "-i", "-u", "node", "web", "sh", "-c", "echo hi"])
+        XCTAssertEqual(RemoteMachine(host: "web", kind: .docker).runArguments("x"), ["exec", "-i", "web", "sh", "-c", "x"])
+        XCTAssertEqual(d.reportURL(appPort: 47900), "http://host.docker.internal:47900")
+        XCTAssertTrue(d.ttcCommand(appPort: 47900).contains("TTC_URL='http://host.docker.internal:47900' "))
+        d.url = "http://192.168.65.254:47800"
+        XCTAssertEqual(RemoteMachine(json: d.json), d)
+        XCTAssertEqual(RemoteMachine(json: ["host": "a"])?.kind, .ssh)     // older configs
     }
 
     func testRemoteInstallUsesInlineSettings() {
         let m = RemoteMachine(host: "devbox")
-        let s = HookInstaller.install(into: [:], tool: .claude, ttcPath: m.ttcCommand)
+        let s = HookInstaller.install(into: [:], tool: .claude, ttcPath: m.ttcCommand(appPort: 47800))
         let stop = ((s["hooks"] as! [String: Any])["Stop"] as! [Any])[0]
         XCTAssertTrue(HookInstaller.isOurs(stop))
-        XCTAssertEqual((s["statusLine"] as? [String: Any])?["command"] as? String, m.ttcCommand + " statusline")
+        XCTAssertEqual((s["statusLine"] as? [String: Any])?["command"] as? String, m.ttcCommand(appPort: 47800) + " statusline")
     }
 
     func testShellSnippets() {
         XCTAssertEqual(Shell.quote("it's"), #"'it'\''s'"#)
         XCTAssertEqual(Shell.writeFile("~/.touchtocode/bin/ttc", mode: "755"),
                        "mkdir -p ~/.touchtocode/bin && cat > ~/.touchtocode/bin/ttc.ttc-new && chmod 755 ~/.touchtocode/bin/ttc.ttc-new && mv ~/.touchtocode/bin/ttc.ttc-new ~/.touchtocode/bin/ttc")
+    }
+}
+
+final class EnhancedDisplayTests: XCTestCase {
+    private let key = SourceKey(agent: .codex, origin: "mac")
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    private func hook(_ fields: [String: Any]) -> Update {
+        var p: [String: Any] = ["session_id": "s"]
+        p.merge(fields) { $1 }
+        return Parser.hookEvent(p, agent: .codex)
+    }
+
+    private func session(_ s: Store) -> SessionState { s.sources[key]!.sessions["s"]! }
+
+    func testToolSubagentsCompactAndTasks() {
+        let s = Store()
+        s.apply(hook(["hook_event_name": "UserPromptSubmit"]), key: key, now: t0)
+        s.apply(hook(["hook_event_name": "PreToolUse", "tool": "Bash", "subject": "npm test"]), key: key, now: t0 + 1)
+        XCTAssertEqual(session(s).tool, ToolUse(name: "Bash", subject: "npm test"))
+        // A subagent's tool call keeps the subagent alive but doesn't replace the main tool.
+        s.apply(hook(["hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "explorer"]), key: key, now: t0 + 2)
+        s.apply(hook(["hook_event_name": "PreToolUse", "tool": "Read", "agent_id": "a2"]), key: key, now: t0 + 3)
+        XCTAssertEqual(session(s).tool?.name, "Bash")
+        XCTAssertEqual(session(s).subagents.count, 2)
+        s.apply(hook(["hook_event_name": "SubagentStop", "agent_id": "a1"]), key: key, now: t0 + 4)
+        XCTAssertEqual(Set(session(s).subagents.keys), ["a2"])
+        s.apply(hook(["hook_event_name": "PostToolUse", "tool": "Bash"]), key: key, now: t0 + 5)
+        XCTAssertNil(session(s).tool)
+        s.apply(hook(["hook_event_name": "PreToolUse", "tool": "update_plan", "tasks_done": 2, "tasks_total": 5]), key: key, now: t0 + 6)
+        XCTAssertEqual(session(s).tasks, TaskProgress(done: 2, total: 5))
+        s.apply(hook(["hook_event_name": "PreCompact"]), key: key, now: t0 + 7)
+        XCTAssertTrue(session(s).compacting)
+        s.apply(hook(["hook_event_name": "PostCompact"]), key: key, now: t0 + 8)
+        XCTAssertFalse(session(s).compacting)
+        // A subagent silent for too long counts as gone.
+        s.apply(hook(["hook_event_name": "Stop"]), key: key, now: t0 + 9 + 11 * 60)
+        XCTAssertTrue(session(s).subagents.isEmpty)
+        XCTAssertNil(session(s).tool)
+        XCTAssertEqual(session(s).tasks, TaskProgress(done: 2, total: 5))   // the list stays
+    }
+
+    func testLines() {
+        XCTAssertEqual(StatusDetail(tool: ToolUse(name: "Bash", subject: "npm test"), subagents: 2,
+                                    tasks: TaskProgress(done: 3, total: 7)).line(activity: .working),
+                       "Running npm test · +2 agents · 3/7 tasks")
+        XCTAssertEqual(StatusDetail(tool: ToolUse(name: "apply_patch", subject: "lib.rs")).line(activity: .working), "Editing lib.rs")
+        XCTAssertEqual(StatusDetail(tool: ToolUse(name: "Bash", subject: nil), turnDuration: 130).line(activity: .idle), "for 2m 10s")
+        XCTAssertEqual(StatusDetail(compacting: true, subagents: 1).line(activity: .idle), "Compacting… · +1 agent")
+        XCTAssertEqual(StatusDetail(tasks: TaskProgress(done: 4, total: 4)).line(activity: .working), nil)
+        XCTAssertEqual(ToolUse(name: "mcp__github__search_issues", subject: nil).label, "Using github: search_issues")
+        let long = StatusDetail(tool: ToolUse(name: "Edit", subject: "TouchBarController.swift"), subagents: 2)
+        XCTAssertEqual(long.line(activity: .working, maxLength: 22), "Editing · +2 agents")
+        XCTAssertEqual(long.primary(activity: .working), "Editing TouchBarController.swift")
+        XCTAssertEqual(Format.duration(45), "45s")
+        XCTAssertEqual(Format.duration(3780), "1h 3m")
+        XCTAssertEqual(Format.duration(120), "2m")
+    }
+
+    func testPageTurnDuration() {
+        let s = Store()
+        s.apply(hook(["hook_event_name": "UserPromptSubmit"]), key: key, now: t0)
+        s.apply(hook(["hook_event_name": "Stop"]), key: key, now: t0 + 75)
+        XCTAssertEqual(PageModel.page(s.sources[key]!, now: t0 + 80).detail.turnDuration, 75)
+    }
+
+    func testInstallerEnhanced() {
+        let plain = HookInstaller.install(into: [:], tool: .codex, ttcPath: "~/.touchtocode/bin/ttc")
+        XCTAssertNil((plain["hooks"] as! [String: Any])["PreToolUse"])
+        XCTAssertFalse(HookInstaller.isEnhanced(plain))
+        let rich = HookInstaller.install(into: plain, tool: .codex, ttcPath: "~/.touchtocode/bin/ttc", enhanced: true)
+        let hooks = rich["hooks"] as! [String: Any]
+        XCTAssertEqual((hooks["PostCompact"] as? [Any])?.count, 1)
+        XCTAssertEqual((hooks["Stop"] as? [Any])?.count, 1)                 // replaced, not added twice
+        XCTAssertTrue(HookInstaller.isEnhanced(rich))
+        XCTAssertNil((HookInstaller.install(into: [:], tool: .claude, ttcPath: "x/.touchtocode/bin/ttc", enhanced: true)["hooks"] as! [String: Any])["PostCompact"])
+        XCTAssertFalse(HookInstaller.isEnhanced(HookInstaller.install(into: rich, tool: .codex, ttcPath: "~/.touchtocode/bin/ttc")))
     }
 }

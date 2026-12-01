@@ -42,6 +42,91 @@ public struct PageContent: Sendable {
     /// When the current session stopped working; nil while it works.
     public let workEndedAt: Date?
     public let staleFor: TimeInterval?  // set when the data is older than the stale threshold
+    /// Enhanced display (experimental): shown only when that setting is on.
+    public let detail: StatusDetail
+}
+
+/// The enhanced display's extra status: the running tool, compaction, subagents, task progress
+/// and how long the last turn took. `line(activity:)` is what goes right after the activity.
+public struct StatusDetail: Equatable, Sendable {
+    public var tool: ToolUse?
+    public var compacting = false
+    public var subagents = 0
+    public var tasks: TaskProgress?
+    public var turnDuration: TimeInterval?
+
+    public init(tool: ToolUse? = nil, compacting: Bool = false, subagents: Int = 0,
+                tasks: TaskProgress? = nil, turnDuration: TimeInterval? = nil) {
+        self.tool = tool; self.compacting = compacting; self.subagents = subagents
+        self.tasks = tasks; self.turnDuration = turnDuration
+    }
+
+    /// "Running npm test · +2 agents · 3/7 tasks" while working; "for 2m 10s" when idle, so it
+    /// reads "Cooked for 2m 10s". nil when there's nothing to add.
+    public func line(activity: Activity, maxLength: Int? = nil) -> String? {
+        let parts = [primary(activity: activity, maxLength: maxLength)].compactMap { $0 } + counts
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// What it's doing: "Compacting…", the tool ("Running npm test"), or when idle "for 2m 10s".
+    /// Past `maxLength` the tool drops its subject: "Editing" rather than a cut-off file name.
+    public func primary(activity: Activity, maxLength: Int? = nil) -> String? {
+        if compacting { return L("Compacting…") }
+        if activity == .working, let tool {
+            if let maxLength, tool.label.count > maxLength { return tool.shortLabel }
+            return tool.label
+        }
+        if activity == .idle, let d = turnDuration { return LF("for %@", Format.duration(d)) }
+        return nil
+    }
+
+    /// "+2 agents", "3/7 tasks" (unfinished lists only).
+    public var counts: [String] {
+        var c: [String] = []
+        if subagents > 0 { c.append(subagents == 1 ? L("+1 agent") : LF("+%d agents", subagents)) }
+        if let t = tasks, t.done < t.total { c.append(LF("%d/%d tasks", t.done, t.total)) }
+        return c
+    }
+}
+
+extension ToolUse {
+    /// The label without its subject: "Running", "Editing"…
+    public var shortLabel: String {
+        switch name {
+        case "Bash": return L("Running")
+        case "Edit", "MultiEdit", "NotebookEdit", "apply_patch": return L("Editing")
+        case "Write": return L("Writing")
+        case "Read": return L("Reading")
+        case "Grep", "Glob": return L("Searching")
+        case "WebFetch": return L("Fetching")
+        case "WebSearch", "web_search": return L("Searching the web")
+        case "Task", "Agent", "spawn_agent": return L("Starting an agent")
+        case "TodoWrite", "update_plan": return L("Updating tasks")
+        default: return L("Using a tool")
+        }
+    }
+
+    /// "Running npm test", "Editing Store.swift", "Using github: search"…
+    public var label: String {
+        let s = subject
+        switch name {
+        case "Bash": return s.map { LF("Running %@", $0) } ?? L("Running a command")
+        case "Edit", "MultiEdit", "NotebookEdit", "apply_patch": return s.map { LF("Editing %@", $0) } ?? L("Editing files")
+        case "Write": return s.map { LF("Writing %@", $0) } ?? L("Writing a file")
+        case "Read": return s.map { LF("Reading %@", $0) } ?? L("Reading a file")
+        case "Grep", "Glob": return s.map { LF("Searching %@", $0) } ?? L("Searching")
+        case "WebFetch": return s.map { LF("Fetching %@", $0) } ?? L("Fetching a page")
+        case "WebSearch", "web_search": return L("Searching the web")
+        case "Task", "Agent", "spawn_agent": return s.map { LF("Starting agent %@", $0) } ?? L("Starting an agent")
+        case "TodoWrite", "update_plan": return L("Updating tasks")
+        default:
+            if name.hasPrefix("mcp__") {
+                let parts = name.dropFirst(5).components(separatedBy: "__")
+                return LF("Using %@", parts.count >= 2 ? "\(parts[0]): \(parts.dropFirst().joined(separator: "__"))" : name)
+            }
+            return LF("Using %@", name)
+        }
+    }
 }
 
 public struct OverviewEntry: Sendable {
@@ -104,8 +189,17 @@ public enum PageModel {
             sessionID: session?.id ?? source.lastEnded?.id,
             permissionMode: session?.permissionMode,
             workEndedAt: session?.workEndedAt,
-            staleFor: age >= staleAfter ? age : nil
+            staleFor: age >= staleAfter ? age : nil,
+            detail: detail(session, now: now)
         )
+    }
+
+    static func detail(_ s: SessionState?, now: Date) -> StatusDetail {
+        guard let s else { return StatusDetail() }
+        var d = StatusDetail(tool: s.tool, compacting: s.compacting, tasks: s.tasks)
+        d.subagents = s.subagents.values.filter { now.timeIntervalSince($0) < 10 * 60 }.count
+        if let since = s.workingSince, let ended = s.workEndedAt, ended > since { d.turnDuration = ended.timeIntervalSince(since) }
+        return d
     }
 
     public static func overview(_ sources: [SourceState], now: Date = Date(),
@@ -162,6 +256,14 @@ public enum Format {
         if days >= 1 { return "\(days)d" }
         if hours >= 1 { return mins % 60 == 0 ? "\(hours)h" : "\(hours)h\(mins % 60)m" }
         return "\(max(mins, 1))m"
+    }
+
+    /// "45s", "2m 10s", "1h 3m".
+    public static func duration(_ secs: TimeInterval) -> String {
+        let t = max(0, Int(secs.rounded()))
+        if t < 60 { return "\(t)s" }
+        if t < 3600 { return t % 60 == 0 ? "\(t / 60)m" : "\(t / 60)m \(t % 60)s" }
+        return (t / 60) % 60 == 0 ? "\(t / 3600)h" : "\(t / 3600)h \((t / 60) % 60)m"
     }
 
     public static func percent(_ p: Double?) -> String {
