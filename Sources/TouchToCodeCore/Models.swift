@@ -133,6 +133,8 @@ public struct SourceState: Sendable {
     public var pinnedSessionID: String?
     /// The last session that ended after working, so the page can still say "Worked".
     public var lastEnded: EndedSession?
+    /// Display name from Settings ▸ Devices, shown instead of the origin.
+    public var displayName: String?
 
     public init(key: SourceKey, now: Date) {
         self.key = key

@@ -173,7 +173,7 @@ public enum PageModel {
     public static func page(_ source: SourceState, now: Date = Date(),
                             localNames: Set<String> = localHostNames()) -> PageContent {
         let badge = badge(for: source, localNames: localNames)
-        let originText = badge == .local ? L("local") : source.key.origin
+        let originText = source.displayName ?? (badge == .local ? L("local") : source.key.origin)
         let session = source.currentSession
         let age = now.timeIntervalSince(source.lastSeen)
         return PageContent(
@@ -211,7 +211,7 @@ public enum PageModel {
         sources.map { s in
             let badge = badge(for: s, localNames: localNames)
             let letter = s.key.agent == .claude ? "C" : "X"
-            let label = badge == .local ? letter : "\(letter)·\(s.key.origin)"
+            let label = s.displayName.map { "\(letter)·\($0)" } ?? (badge == .local ? letter : "\(letter)·\(s.key.origin)")
             let ctx = s.currentSession?.contextPercent
             let lim = highestLimit(s, now: now)
             return OverviewEntry(key: s.key, badge: badge, shortLabel: label,
@@ -260,6 +260,11 @@ public enum Format {
         if days >= 1 { return "\(days)d" }
         if hours >= 1 { return mins % 60 == 0 ? "\(hours)h" : "\(hours)h\(mins % 60)m" }
         return "\(max(mins, 1))m"
+    }
+
+    /// "1", "1.5": seconds without a needless ".0".
+    public static func seconds(_ s: Double) -> String {
+        s == s.rounded() ? String(Int(s)) : String(format: "%.1f", s)
     }
 
     /// "45s", "2m 10s", "1h 3m".

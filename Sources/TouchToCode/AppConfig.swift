@@ -21,8 +21,14 @@ struct AppConfig {
     var claudeCacheMinutes: Double = 60
     /// "language": "system" (default), "en" or "zh-Hans". Takes effect at the next launch.
     var language: AppLanguage = .system
-    /// Desktop window: "desktopOpacity" 0.4–1 (default 0.95), "desktopShortcut" off|ctrl-opt-space|ctrl-opt-t.
-    var desktopOpacity: Double = 0.95
+    /// Desktop window: "desktopTint" 0–0.8 (default 0.3), how dark its glass is. The window itself is
+    /// always opaque: a translucent window loses the glass blur. (Older configs had "desktopOpacity"
+    /// 0.4–1; a value other than the old 0.95 default carries over.)
+    var desktopTint: Double = 0.3
+    /// "bubbleHoldSeconds": how long the ✻ bubble stays before growing into an ask (0–3, default 1).
+    var bubbleHoldSeconds: Double = 1
+    /// "desktopPopup": how the closed desktop window appears for an ask.
+    var popupStyle: PopupStyle = .bubble
     var shortcuts = DesktopShortcuts()
     /// "enhancedDisplay": true — experimental: show the running tool, subagents, compaction, task
     /// progress and the last turn's length. Needs the hooks installed again (they add events).
@@ -39,7 +45,13 @@ struct AppConfig {
             c.permissionSwitch = (obj["permissionSwitch"] as? Bool) ?? false
             if let m = obj["claudeCacheMinutes"] as? Double, m >= 0 { c.claudeCacheMinutes = m }
             c.language = AppLanguage(setting: obj["language"])
-            if let o = obj["desktopOpacity"] as? Double { c.desktopOpacity = min(max(o, 0.4), 1) }
+            if let t = (obj["desktopTint"] as? NSNumber)?.doubleValue {
+                c.desktopTint = min(max(t, 0), 0.8)
+            } else if let o = (obj["desktopOpacity"] as? NSNumber)?.doubleValue, abs(o - 0.95) > 0.001 {
+                c.desktopTint = min(max((o - 0.4) / 0.6 * 0.6, 0), 0.8)     // more see-through → lighter tint
+            }
+            if let b = (obj["bubbleHoldSeconds"] as? NSNumber)?.doubleValue { c.bubbleHoldSeconds = min(max(b, 0), 3) }
+            if let p = (obj["desktopPopup"] as? String).flatMap(PopupStyle.init(rawValue:)) { c.popupStyle = p }
             c.shortcuts = DesktopShortcuts(config: obj)
             c.enhancedDisplay = (obj["enhancedDisplay"] as? Bool) ?? false
         }
@@ -58,4 +70,30 @@ struct AppConfig {
     }
 
     var url: String { "http://\(host == "0.0.0.0" ? "127.0.0.1" : host):\(port)" }
+}
+
+/// How the closed desktop window appears for a permission ask (and goes away after it).
+enum PopupStyle: String, CaseIterable, Identifiable {
+    /// ✻ bubble, then the window grows out of it.
+    case bubble
+    /// ✻ bubble, then an "Asking… on my-proj" banner, then the window.
+    case fluent
+    /// Slides in from the nearest side edge, like a macOS notification banner.
+    case notification
+    /// Slides in from the top (or bottom) edge.
+    case dropDown
+    case fade
+    case instant
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .bubble: return L("Bubble")
+        case .fluent: return L("Fluent")
+        case .notification: return L("Notification")
+        case .dropDown: return L("Drop down")
+        case .fade: return L("Fade")
+        case .instant: return L("Instant")
+        }
+    }
 }

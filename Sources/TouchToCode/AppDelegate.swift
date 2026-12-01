@@ -13,12 +13,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsWindow = SettingsWindowController()
     private lazy var desktop = DesktopController(store: store)
     private lazy var remotes = RemoteManager(localPort: Int(config.port))
+    private lazy var devices = DevicesManager(store: store)
+    private lazy var cleanup = CleanupModel(remotes: remotes)
     private var statusMenu = NSMenu()
     private var tick: Timer?
     private var ticks = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.onChange = { [weak self] in self?.touchBar.refresh(); self?.desktop.refresh() }
+        let raw = (try? Data(contentsOf: AppConfig.file))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        store.devices = DeviceList(config: raw)
+        store.onNewDevice = { [weak self] in self?.devices.save(); self?.devices.refresh() }
 
         server.onReport = { [weak self] data in
             // Decode off the main thread; apply on main, where the store and UI live.
@@ -69,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         desktop.apply(config)
         desktop.model.onAnswer = { [weak self] d in self?.touchBar.answerCurrentAsk(d) }
         touchBar.onAsksChanged = { [weak self] a, n in self?.desktop.asksChanged(current: a, count: n) }
-        touchBar.onShowDesktop = { [weak self] in self?.desktop.open() }
+        touchBar.onToggleDesktop = { [weak self] in self?.desktop.toggle() }
         remotes.startAll()
         HotKeys.set(.toggle, config.shortcuts.toggle, press: { [weak self] in self?.desktop.toggle() })
 
@@ -131,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        devices.save()                       // last-seen times; skipped after a clean-up
         touchBar.uninstall()
         remotes.stopAll()
         server.stop()
@@ -208,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .failed(let msg): listening = LF("Listener failed: %@", msg)
         }
         settingsWindow.show(listening: listening, activate: activate, remotes: remotes,
+                            devices: devices, cleanup: cleanup,
                             onApply: { [weak self] c in
                                 self?.touchBar.apply(c)
                                 self?.desktop.apply(c)

@@ -27,7 +27,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private(set) var isPresented = false
 
     private let stripItem = NSCustomTouchBarItem(identifier: TouchBarController.stripID)
-    private let stripButton = NSButton(title: "TTC", target: nil, action: nil)
+    private let stripItemView = StripItemView()
+    private var stripButton: NSButton { stripItemView.button }
     private let content = NSStackView()
     private var activityLabels: [ActivityLabel] = []
     private var frameTimer: Timer?
@@ -80,6 +81,13 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     }
     private var asks: [PendingAsk] = []
     private var askArmed = false
+    // Auto-scroll of a long ask command (the strip is rebuilt often, so its position comes from
+    // the time since the ask armed, not from the view).
+    private weak var askScroll: NSScrollView?
+    private var askScrollFor: String?          // ask id the state below belongs to
+    private var askScrollStart: Date?
+    private var askScrollUser: CGFloat?        // set once the user swipes it: auto-scroll stops
+    private var askScrollTimer: Timer?
     private var presentedBeforeAsk = false
     private lazy var denyButton = BarButton(Theme.attributed([(L("Deny"), Theme.critical)])) { [weak self] in self?.answer(.deny) }
     private lazy var terminalButton = BarButton(Theme.attributed([(L("Terminal"), Theme.dim)])) { [weak self] in self?.answer(.terminal) }
@@ -90,7 +98,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// The desktop window mirrors the ask queue (current ask, count) and can answer it.
     var onAsksChanged: ((AskRequest?, Int) -> Void)?
     /// The Overview's window button.
-    var onShowDesktop: (() -> Void)?
+    var onToggleDesktop: (() -> Void)?
 
     private func notifyAsks() { onAsksChanged?(asks.first?.request, asks.count) }
 
@@ -202,8 +210,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     func install() {
         stripButton.target = self
         stripButton.action = #selector(stripTapped)
-        stripButton.bezelStyle = .rounded
-        stripItem.view = stripButton
+        stripItem.view = stripItemView          // square-cornered system button (see StripItemView)
         PrivateTouchBar.setSystemCloseBoxVisible(false)
         PrivateTouchBar.addToControlStrip(stripItem)
         refresh()
@@ -237,7 +244,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     private func updateStrip() {
         let s = PageModel.controlStrip(store.orderedSources)
-        stripState = store.order.isEmpty ? .empty
+        stripState = store.pageOrder.isEmpty ? .empty
             : (s.anyNeedsInput || !asks.isEmpty) ? .needsInput
             : s.anyWorking ? .working : .idle
         renderStrip()
@@ -318,7 +325,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     // MARK: Paging (between sources only; ✕ goes back to the Overview)
 
-    private var pageKeys: [SourceKey] { store.order }
+    private var pageKeys: [SourceKey] { store.pageOrder }
 
     private var pagePosition: Int? {
         if case .page(let key) = mode { return pageKeys.firstIndex(of: key) }
@@ -376,6 +383,14 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
         if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil {
             NSLog("TouchToCode: bar content width %.0f", content.fittingSize.width)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                let items = self.content.arrangedSubviews.map { v in
+                    String(format: "%@ %.0f/%.0f", String(describing: type(of: v)), v.frame.width, v.fittingSize.width)
+                }
+                NSLog("TouchToCode: layout frame %.0f natural %.0f fitting %.0f | %@", self.content.frame.width,
+                      self.naturalWidth, self.content.fittingSize.width, items.joined(separator: ", "))
+            }
         }
         updateFrameTimer()
     }
@@ -394,38 +409,56 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         let source = store.sources[r.key]
         let page = source.map { PageModel.page($0) }
         let badge = page?.badge.rawValue ?? (r.key.origin == "local" ? "💻" : "🌐")
-        let title = page?.title ?? "\(r.key.agent.displayName) · \(r.key.origin)"
+        // A hidden device has no page, but its asks still come through.
+        let title = page?.title ?? "\(r.key.agent.displayName) · \(store.devices.name(for: r.key) ?? r.key.origin)"
         let verb: String
         switch (r.kind, r.toolName) {
         case (.plan, _): verb = L("Plan:")
         case (_, "Bash"), (_, "shell"), (_, "exec_command"), (_, "local_shell"): verb = L("Run:")
         default: verb = ""
         }
-        var parts: [(String, NSColor)] = [("⚠ ", Theme.warning), ("\(badge) \(title)  ", Theme.dim)]
-        if !verb.isEmpty { parts.append(("\(verb) ", Theme.dim)) }
-        parts.append((r.summary, Theme.text))
-        if asks.count > 1 { parts.append(("  (+\(asks.count - 1))", Theme.dim)) }
+        // Who's asking stays put; only the command scrolls when it's long.
+        var head: [(String, NSColor)] = [("⚠ ", Theme.warning), ("\(badge) \(title)", Theme.dim)]
+        if !verb.isEmpty { head.append(("  \(verb)", Theme.dim)) }
+        let headLabel = NSTextField.barLabel()
+        headLabel.attributedStringValue = Theme.attributed(head)
+        content.addArrangedSubview(headLabel)
+
         let label = NSTextField.barLabel()
-        label.attributedStringValue = Theme.attributed(parts)
+        label.attributedStringValue = Theme.attributed([(r.summary, Theme.text)])
+        var countLabel: NSTextField?
+        if asks.count > 1 {
+            let l = NSTextField.barLabel()
+            l.attributedStringValue = Theme.attributed([("(+\(asks.count - 1))", Theme.dim)])
+            countLabel = l
+        }
         let fit = label.fittingSize
-        if fit.width <= Self.askTextMaxWidth {
+        let room = Self.askTextMaxWidth - headLabel.fittingSize.width - content.spacing
+            - (countLabel.map { $0.fittingSize.width + content.spacing } ?? 0)
+        if fit.width <= room {
             content.addArrangedSubview(label)
         } else {
-            // A long command scrolls sideways (swipe to read it all), so Deny, Terminal and
+            // A long command scrolls sideways (by itself, or swipe it), so Deny, Terminal and
             // Allow always stay on the bar.
-            label.frame = NSRect(origin: .zero, size: NSSize(width: ceil(fit.width), height: 30))
+            // A text field draws its text at the top of its frame, so center the label's own
+            // height inside a 30 pt strip (or it sits above the button titles).
+            let strip = NSView(frame: NSRect(x: 0, y: 0, width: ceil(fit.width), height: 30))
+            label.frame = NSRect(x: 0, y: ((30 - fit.height) / 2).rounded(), width: ceil(fit.width), height: fit.height)
+            strip.addSubview(label)
             let scroll = NSScrollView()
             scroll.drawsBackground = false
             scroll.hasHorizontalScroller = false
             scroll.hasVerticalScroller = false
             scroll.horizontalScrollElasticity = .allowed
             scroll.verticalScrollElasticity = .none
-            scroll.documentView = label
+            scroll.documentView = strip
             scroll.translatesAutoresizingMaskIntoConstraints = false
-            scroll.widthAnchor.constraint(equalToConstant: Self.askTextMaxWidth).isActive = true
+            scroll.widthAnchor.constraint(equalToConstant: max(room, 120)).isActive = true
             scroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
             content.addArrangedSubview(scroll)
+            startAutoScroll(scroll, for: r.id)
         }
+        if let countLabel { content.addArrangedSubview(countLabel) }
 
         let plan = r.kind == .plan
         denyButton.attributedTitle = Theme.attributed([(plan ? L("Keep planning") : L("Deny"), Theme.critical)])
@@ -478,9 +511,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             overviewButtons[key] = button
             row.addArrangedSubview(button)
         }
-        // Opens the desktop window.
-        row.addArrangedSubview(BarButton.roundIcon("macwindow", fallback: "▭", label: L("Show Window")) { [weak self] in
-            self?.onShowDesktop?()
+        // Shows or hides the desktop window; a filled disc like ✕ and › at the ends of the bar.
+        row.addArrangedSubview(BarButton.roundIcon("rectangle.on.rectangle.circle.fill", fallback: "▭",
+                                                   label: L("Show/hide window")) { [weak self] in
+            self?.onToggleDesktop?()
         })
         overviewKeys = entries.map(\.key)
 
@@ -672,6 +706,68 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// "ctx ━━━○── 58%", "5h ━○──── 22% ⟳1h11m": label, slider-style meter, value, countdown.
     /// `usedPct` is always the used percentage; `conv` decides whether it shows as used or left.
     static let maxPageWidth: CGFloat = 900
+
+    // MARK: Auto-scroll (long ask commands)
+
+    /// Glides a long command to its end and back while the ask waits (AutoScroll), from when the
+    /// buttons arm. A swipe by the user stops it for that ask; Reduce Motion turns it off.
+    private func startAutoScroll(_ scroll: NSScrollView, for id: String) {
+        if askScrollFor != id {
+            askScrollFor = id
+            askScrollStart = nil
+            askScrollUser = nil
+        }
+        askScroll = scroll
+        // Only a real swipe starts a live scroll; layout nudges don't.
+        let nc = NotificationCenter.default
+        nc.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: nil)
+        nc.removeObserver(self, name: NSScrollView.didEndLiveScrollNotification, object: nil)
+        nc.addObserver(self, selector: #selector(askSwiped(_:)), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        nc.addObserver(self, selector: #selector(askSwiped(_:)), name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        if let user = askScrollUser {
+            setAskScroll(user)
+            return
+        }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        setAskScroll(autoOffset())
+        if askScrollTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.autoScrollTick() }
+            RunLoop.main.add(t, forMode: .common)
+            askScrollTimer = t
+        }
+    }
+
+    private func autoOffset() -> CGFloat {
+        guard let scroll = askScroll, askArmed else { return 0 }
+        if askScrollStart == nil { askScrollStart = Date() }
+        let distance = (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width
+        return CGFloat(AutoScroll.offset(at: Date().timeIntervalSince(askScrollStart!), distance: Double(distance)))
+    }
+
+    private func autoScrollTick() {
+        guard askScroll != nil, askScrollUser == nil, !asks.isEmpty else { stopAutoScroll(); return }
+        setAskScroll(autoOffset())
+    }
+
+    private func setAskScroll(_ x: CGFloat) {
+        guard let scroll = askScroll else { return }
+        scroll.contentView.scroll(to: NSPoint(x: x, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// The user swiped the strip: auto-scroll stops for this ask, and rebuilds keep their position.
+    @objc private func askSwiped(_ n: Notification) {
+        guard let scroll = n.object as? NSScrollView else { return }
+        askScrollUser = scroll.contentView.bounds.origin.x
+        askScrollTimer?.invalidate()
+        askScrollTimer = nil
+    }
+
+    private func stopAutoScroll() {
+        askScrollTimer?.invalidate()
+        askScrollTimer = nil
+        askScroll = nil
+    }
     /// The ask text's share of the bar, leaving room for Deny, Terminal and Allow.
     static let askTextMaxWidth: CGFloat = 600
     /// What fits beside ✕ and › without squeezing labels; past it the reset times go.

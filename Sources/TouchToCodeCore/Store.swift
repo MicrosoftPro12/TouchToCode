@@ -15,11 +15,33 @@ public final class Store {
     public private(set) var order: [SourceKey] = []
     public var settings = Settings()
     public var onChange: (() -> Void)?
+    /// A device was seen for the first time (the app saves the list).
+    public var onNewDevice: (() -> Void)?
+
+    /// Remembered devices: page order, display names, hidden ones (Settings ▸ Devices).
+    public var devices = DeviceList() {
+        didSet { syncNames(); onChange?() }
+    }
 
     public init() {}
 
+    /// Shown sources in page order: the remembered order, hidden devices left out.
     public var orderedSources: [SourceState] {
-        order.compactMap { sources[$0] }
+        devices.sorted(order).filter { !devices.isHidden($0) }.compactMap { sources[$0] }
+    }
+
+    /// The keys pages step through, in order.
+    public var pageOrder: [SourceKey] { orderedSources.map(\.key) }
+
+    /// The device list to save, with last-seen times from the live sources.
+    public var devicesForSaving: DeviceList {
+        var d = devices
+        for (k, s) in sources { d.updateLastSeen(k, s.lastSeen) }
+        return d
+    }
+
+    private func syncNames() {
+        for k in sources.keys { sources[k]?.displayName = devices.name(for: k) }
     }
 
     public func apply(_ env: Envelope, now: Date = Date()) {
@@ -28,7 +50,11 @@ public final class Store {
 
     public func apply(_ u: Update, key: SourceKey, now: Date = Date()) {
         var source = sources[key] ?? SourceState(key: key, now: now)
-        if sources[key] == nil { order.append(key) }
+        if sources[key] == nil {
+            order.append(key)
+            if devices.saw(key, at: now) { onNewDevice?() }
+            source.displayName = devices.name(for: key)
+        }
         source.lastSeen = now
 
         // Limits belong to the source. The newest report wins.
@@ -101,6 +127,13 @@ public final class Store {
         default:
             break
         }
+    }
+
+    /// Drops a source until it reports again (Settings ▸ Devices ▸ Forget).
+    public func forget(_ key: SourceKey) {
+        sources[key] = nil
+        order.removeAll { $0 == key }
+        onChange?()
     }
 
     /// Drops idle sessions and long-silent sources. Call it periodically.

@@ -22,10 +22,20 @@ enum Theme {
         }
     }
 
+    /// Bar text is always one line. Wrappable text measured its narrow two-line size, so the bar
+    /// gave the page too little room and squeezed labels (and could push a meter out entirely).
+    static let singleLine: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        p.alignment = .center      // button titles stay centered; labels are sized to their text
+        return p
+    }()
+
     static func attributed(_ parts: [(String, NSColor)], font: NSFont = Theme.font) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (s, c) in parts {
-            out.append(NSAttributedString(string: s, attributes: [.foregroundColor: c, .font: font]))
+            out.append(NSAttributedString(string: s, attributes: [.foregroundColor: c, .font: font,
+                                                                  .paragraphStyle: singleLine]))
         }
         return out
     }

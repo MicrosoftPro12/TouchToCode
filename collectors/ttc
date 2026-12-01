@@ -22,7 +22,7 @@
 #   TTC_HOOK_LOG          debugging: append "<time> <agent> <event> mode=<permission_mode>" per hook
 #                         to this file (event names and modes only, never prompts or commands)
 
-TTC_VERSION="0.1.0"
+TTC_VERSION="0.4.0"
 TTC_URL=${TTC_URL:-http://127.0.0.1:47800}
 
 # Keep only safe characters, so values can go into JSON without escaping.

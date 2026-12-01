@@ -25,11 +25,18 @@ final class BarButton: NSButton {
                           action: @escaping () -> Void) -> BarButton {
         let b = BarButton(Theme.attributed([("", Theme.text)]), action: action)
         b.isBordered = false
-        let config = NSImage.SymbolConfiguration(pointSize: 20, weight: .regular)
-            .applying(.init(paletteColors: [NSColor(white: 0.85, alpha: 1), NSColor(white: 0.32, alpha: 1)]))
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(config) {
+        func symbolImage(glyph: CGFloat, disc: CGFloat) -> NSImage? {
+            let config = NSImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+                .applying(.init(paletteColors: [NSColor(white: glyph, alpha: 1), NSColor(white: disc, alpha: 1)]))
+            return NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(config)
+        }
+        if let img = symbolImage(glyph: 0.85, disc: 0.32) {
             b.image = img
             b.imagePosition = .imageOnly
+            // A borderless image button gets no pressed look on the Touch Bar: show a lighter disc
+            // while it's held, like the system's buttons.
+            b.setButtonType(.momentaryChange)
+            b.alternateImage = symbolImage(glyph: 1, disc: 0.55)
         } else {
             b.attributedTitle = Theme.attributed([(fallback, Theme.text)])
         }
@@ -44,6 +51,40 @@ final class BarButton: NSButton {
     }
 
     @objc private func fire() { handler?() }
+}
+
+/// The Control Strip item. Apple's own strip buttons are square segments of one group; an app's
+/// normal Touch Bar button has 3 pt round corners there. Square bezel styles draw no background on
+/// the Touch Bar, and a hand-picked fill renders differently on real hardware than in the
+/// simulator. So this keeps the system's own rounded button (its exact gray, and its press
+/// highlight) but makes it a little larger than the slot, which clips the round corners off.
+final class StripItemView: NSView {
+    let button = NSButton(title: "", target: nil, action: nil)
+    static let overhang: CGFloat = 4
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        clipsToBounds = true
+        button.bezelStyle = .rounded
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        let o = Self.overhang
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -o),
+            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: o),
+            button.topAnchor.constraint(equalTo: topAnchor, constant: -o),
+            button.bottomAnchor.constraint(equalTo: bottomAnchor, constant: o),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The slot is as wide as the button would be on its own.
+    override var intrinsicContentSize: NSSize {
+        let b = button.intrinsicContentSize
+        return NSSize(width: b.width, height: NSView.noIntrinsicMetric)
+    }
 }
 
 /// Holds a page's title and its activity label in the same spot. The title shows briefly when

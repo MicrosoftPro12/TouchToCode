@@ -36,7 +36,9 @@ final class SettingsModel: ObservableObject {
     }
     @Published var cacheChoice: CacheChoice { didSet { saveCache() } }
     @Published var customMinutes: Int { didSet { if cacheChoice == .custom { saveCache() } } }
-    @Published var desktopOpacity: Double { didSet { save(["desktopOpacity": desktopOpacity]) } }
+    @Published var desktopTint: Double { didSet { save(["desktopTint": desktopTint, "desktopOpacity": nil]) } }
+    @Published var bubbleHold: Double { didSet { save(["bubbleHoldSeconds": bubbleHold]) } }
+    @Published var popupStyle: PopupStyle { didSet { save(["desktopPopup": popupStyle.rawValue]) } }
     @Published var shortcuts: DesktopShortcuts {
         didSet {
             save(["shortcuts": shortcuts.json, "approveHoldSeconds": shortcuts.approveHoldSeconds,
@@ -107,6 +109,11 @@ final class SettingsModel: ObservableObject {
                                               remove: remove, enhanced: enhancedDisplay)
                 changed.append(url.path.replacingOccurrences(of: home.path, with: "~"))
             }
+            if case .project(let dir) = scope {
+                // Remembered so Clean Up can find it later.
+                let still = [HookInstaller.Tool.claude, .codex].contains { HookFiles.isInstalled($0, scope: scope, home: home) }
+                CleanupModel.recordProject(dir, installed: still)
+            }
             let files = changed.joined(separator: L(" and "))
             if remove {
                 note = LF("Removed from %@.", files)
@@ -134,7 +141,9 @@ final class SettingsModel: ObservableObject {
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
         usageDisplay = c.usageDisplay
         language = c.language
-        desktopOpacity = c.desktopOpacity
+        desktopTint = c.desktopTint
+        bubbleHold = c.bubbleHoldSeconds
+        popupStyle = c.popupStyle
         shortcuts = c.shortcuts
         permissionSwitch = c.permissionSwitch
         enhancedDisplay = c.enhancedDisplay
@@ -241,14 +250,21 @@ enum TtcInstaller {
 /// One Settings pane. The window shows them as toolbar tabs and fits itself to each one.
 struct SettingsView: View {
     enum Pane: Int, CaseIterable {
-        case general, desktop, permissions, hooks, remote, connection
-        var title: String { ["General", "Desktop", "Permissions", "Hooks", "Remote", "Connection"][rawValue] }
+        case general, desktop, devices, permissions, hooks, remote, connection, cleanup
+        var title: String {
+            ["General", "Desktop", "Devices", "Permissions", "Hooks", "Remote", "Connection", "Clean Up"][rawValue]
+        }
         /// Standard SF Symbols, as in other Mac settings windows.
-        var symbol: String { ["gearshape", "macwindow", "hand.raised", "link", "server.rack", "network"][rawValue] }
+        var symbol: String {
+            ["gearshape", "macwindow", "rectangle.stack", "hand.raised", "link", "server.rack", "network", "trash"][rawValue]
+        }
     }
 
     @ObservedObject var model: SettingsModel
     @ObservedObject var remotes: RemoteManager
+    let devices: DevicesManager
+    let cleanup: CleanupModel
+    @State private var editingRemote: String?
     @State private var newKind: RemoteMachine.Kind = .ssh
     @State private var newHost = ""
     let pane: Pane
@@ -264,6 +280,8 @@ struct SettingsView: View {
             case .hooks: hooks
             case .remote: remote
             case .connection: connection
+            case .devices: DevicesPane(devices: devices)
+            case .cleanup: CleanupPane(model: cleanup, remotes: remotes)
             }
             if !model.note.isEmpty {
                 Divider()
@@ -272,7 +290,7 @@ struct SettingsView: View {
             }
         }
         .padding(20)
-        .frame(width: 500, alignment: .topLeading)
+        .frame(width: 640, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { model.refreshStatus() }
     }
@@ -325,10 +343,28 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             hint("A floating window that mirrors the Touch Bar. Open it from the menu bar icon (right-click for the menu), the shortcut, or the Touch Bar; close it from its ✕.")
             HStack {
-                Text("Opacity")
-                Slider(value: $model.desktopOpacity, in: 0.4...1)
-                Text(verbatim: "\(Int((model.desktopOpacity * 100).rounded()))%").frame(width: 44, alignment: .trailing)
+                Text("Background")
+                Slider(value: $model.desktopTint, in: 0...0.8)
+                Text(verbatim: "\(Int((model.desktopTint * 100).rounded()))%").frame(width: 44, alignment: .trailing)
             }
+            hint("How dark the glass is. Lighter shows more of what's behind it; the text keeps a soft shadow so it stays readable.")
+            HStack {
+                Text("Pop-up style")
+                Picker(L("Pop-up style"), selection: $model.popupStyle) {
+                    ForEach(PopupStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if model.popupStyle == .bubble || model.popupStyle == .fluent {
+                HStack {
+                    Text("Bubble stays for")
+                    Slider(value: $model.bubbleHold, in: 0...3, step: 0.5).frame(width: 180)
+                    Text(model.bubbleHold == 0 ? L("Instant") : LF("%@ s", Format.seconds(model.bubbleHold)))
+                        .frame(width: 60, alignment: .leading)
+                }
+            }
+            hint("How the window appears when an ask arrives while it's closed. Bubble: the ✻ grows into the window. Fluent: the ✻, then an “Asking…” banner, then the window. Notification and Drop down slide in from the nearest screen edge. It grows away from the screen corner you put it in. With Reduce Motion on, every style fades.")
             Divider()
             Text("Shortcuts").font(.headline)
             shortcutRow("Show/hide window", \.toggle, KeyShortcut.ctrlOptSpace)
@@ -504,6 +540,17 @@ struct SettingsView: View {
                     })) { Text("Connect") }
                 }
                 Spacer()
+                Button(editingRemote == m.id ? L("Done") : L("Edit")) {
+                    if editingRemote == m.id {
+                        editingRemote = nil
+                        // A new port needs a new tunnel.
+                        if m.kind == .ssh, remotes.machines[i].enabled {
+                            remotes.stopTunnel(m.id); remotes.startTunnel(remotes.machines[i])
+                        }
+                    } else {
+                        editingRemote = m.id
+                    }
+                }
                 if m.kind == .docker {
                     Button("Check") { remotes.check(remotes.machines[i]) }
                 }
@@ -516,8 +563,37 @@ struct SettingsView: View {
                 .help(L("Forget this machine"))
             }
             .disabled(remotes.busy.contains(m.id))
+            if editingRemote == m.id { remoteEditor(i) }
             if let note = remotes.notes[m.id] { hintText(note) }
         }
+    }
+
+    /// Name, and the port (SSH) or the address the container reaches this Mac at (Docker).
+    private func remoteEditor(_ i: Int) -> some View {
+        let m = remotes.machines[i]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Name")
+                TextField(RemoteMachine.defaultName(for: m.host), text: $remotes.machines[i].name).frame(width: 140)
+                if m.kind == .ssh {
+                    Text("Port").padding(.leading, 8)
+                    TextField("47800", text: Binding(
+                        get: { String(remotes.machines[i].port) },
+                        set: { if let p = Int($0), (1024...65535).contains(p) { remotes.machines[i].port = p } }))
+                        .frame(width: 70)
+                }
+            }
+            if m.kind == .docker {
+                HStack {
+                    Text("Reaches this Mac at")
+                    TextField(m.reportURL(appPort: 47800).replacingOccurrences(of: "47800", with: "<port>"),
+                              text: Binding(get: { remotes.machines[i].url ?? "" },
+                                            set: { remotes.machines[i].url = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }))
+                }
+            }
+            hint("The name is what the machine reports as, and the port and address are baked into its hooks, so press Set Up again after changing them. To only relabel a page, use Devices.")
+        }
+        .padding(.leading, 4)
     }
 
     private func checkText(_ s: RemoteManager.TunnelState) -> String {
@@ -582,14 +658,16 @@ final class SettingsWindowController {
 
     /// `activate: false` (development snapshots) shows the window without taking keyboard focus,
     /// so typing in other apps can't land in it.
-    func show(listening: String, activate: Bool = true, remotes: RemoteManager, onApply: @escaping (AppConfig) -> Void,
+    func show(listening: String, activate: Bool = true, remotes: RemoteManager, devices: DevicesManager,
+              cleanup: CleanupModel, onApply: @escaping (AppConfig) -> Void,
               copyClaude: @escaping () -> Void, copyCodex: @escaping () -> Void) {
         if window == nil {
             let model = SettingsModel(listening: listening, onApply: onApply)
             let tabs = SettingsTabsController()
             tabs.tabStyle = .toolbar
             for pane in SettingsView.Pane.allCases {
-                let host = NSHostingController(rootView: SettingsView(model: model, remotes: remotes, pane: pane,
+                let host = NSHostingController(rootView: SettingsView(model: model, remotes: remotes, devices: devices,
+                                                                      cleanup: cleanup, pane: pane,
                                                                       copyClaude: copyClaude, copyCodex: copyCodex))
                 if #available(macOS 13.0, *) {
                     host.sizingOptions = .preferredContentSize   // follows content changes too

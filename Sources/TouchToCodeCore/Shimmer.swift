@@ -37,3 +37,28 @@ public enum Shimmer {
                 highlight.b * a + base.b * (1 - a))
     }
 }
+
+/// Where a long ask command on the Touch Bar should be scrolled, `t` seconds after the ask became
+/// answerable: wait, glide to the end at a reading pace, hold, ease back to the start, hold, repeat.
+public enum AutoScroll {
+    public static let wait: TimeInterval = 1.2
+    public static let speed: Double = 40          // points per second
+    public static let holdEnd: TimeInterval = 1.5
+    public static let back: TimeInterval = 0.5
+    public static let holdStart: TimeInterval = 1.2
+
+    public static func offset(at t: TimeInterval, distance: Double) -> Double {
+        guard distance > 0, t > wait else { return 0 }
+        let glide = distance / speed
+        let cycle = glide + holdEnd + back + holdStart
+        let u = (t - wait).truncatingRemainder(dividingBy: cycle)
+        if u < glide { return u * speed }
+        if u < glide + holdEnd { return distance }
+        if u < glide + holdEnd + back {
+            let p = (u - glide - holdEnd) / back
+            let eased = p * p * (3 - 2 * p)          // smoothstep
+            return distance * (1 - eased)
+        }
+        return 0
+    }
+}

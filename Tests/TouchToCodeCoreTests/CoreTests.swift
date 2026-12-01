@@ -643,7 +643,7 @@ final class LocalizationTests: XCTestCase {
                 // L("…") and LF("…", …)
                 used.formUnion(keys(in: text, pattern: #"\bLF?\("((?:[^"\\]|\\.)*)""#))
                 // SwiftUI labels written as literals (localized automatically).
-                if name == "SettingsWindow.swift" {
+                if name == "SettingsWindow.swift" || name == "DevicesAndCleanup.swift" {
                     used.formUnion(keys(in: text, pattern: #"\b(?:Text|Toggle|Button|Picker|hint|section)\("((?:[^"\\]|\\.)*)""#))
                 }
             }
@@ -818,5 +818,55 @@ final class EnhancedDisplayTests: XCTestCase {
         XCTAssertTrue(HookInstaller.isEnhanced(rich))
         XCTAssertNil((HookInstaller.install(into: [:], tool: .claude, ttcPath: "x/.touchtocode/bin/ttc", enhanced: true)["hooks"] as! [String: Any])["PostCompact"])
         XCTAssertFalse(HookInstaller.isEnhanced(HookInstaller.install(into: rich, tool: .codex, ttcPath: "~/.touchtocode/bin/ttc")))
+    }
+}
+
+final class DeviceListTests: XCTestCase {
+    private let a = SourceKey(agent: .claude, origin: "mac")
+    private let b = SourceKey(agent: .codex, origin: "devbox")
+    private let c = SourceKey(agent: .codex, origin: "sandbox")
+
+    func testJSONOrderAndEdits() {
+        var d = DeviceList()
+        XCTAssertTrue(d.saw(a, at: Date(timeIntervalSince1970: 100)))
+        XCTAssertFalse(d.saw(a, at: Date()))
+        d.saw(b, at: Date(timeIntervalSince1970: 200))
+        d.update(b) { $0.name = "GPU box"; $0.hidden = true }
+        d.move(b, by: -1)
+        XCTAssertEqual(d.devices.map(\.key), [b, a])
+        let back = DeviceList(config: ["devices": d.json])
+        XCTAssertEqual(back, d)
+        XCTAssertEqual(back.name(for: b), "GPU box")
+        XCTAssertEqual(d.sorted([c, a, b]), [b, a, c])          // unknown ones go last
+        d.forget(b)
+        XCTAssertNil(d.device(b))
+    }
+
+    func testStoreUsesNamesOrderAndHidden() {
+        let s = Store()
+        var u = Update(); u.sessionID = "1"
+        s.apply(u, key: a); s.apply(u, key: b); s.apply(u, key: c)
+        XCTAssertEqual(s.devices.devices.map(\.key), [a, b, c])  // remembered as seen
+        var d = s.devices
+        d.update(b) { $0.name = "GPU box" }
+        d.update(c) { $0.hidden = true }
+        d.move(a, by: 1)
+        s.devices = d
+        XCTAssertEqual(s.pageOrder, [b, a])
+        XCTAssertEqual(PageModel.page(s.sources[b]!).title, "Codex · GPU box")
+        XCTAssertNotNil(s.devicesForSaving.device(b)?.lastSeen)
+    }
+}
+
+final class AutoScrollTests: XCTestCase {
+    func testCycle() {
+        let d = 200.0                                 // 5 s glide at 40 pt/s
+        XCTAssertEqual(AutoScroll.offset(at: 0.5, distance: d), 0)       // waiting
+        XCTAssertEqual(AutoScroll.offset(at: 1.2 + 2.5, distance: d), 100, accuracy: 0.001)
+        XCTAssertEqual(AutoScroll.offset(at: 1.2 + 5.5, distance: d), 200)   // holding at the end
+        XCTAssertEqual(AutoScroll.offset(at: 1.2 + 5 + 1.5 + 0.25, distance: d), 100, accuracy: 0.001)
+        XCTAssertEqual(AutoScroll.offset(at: 1.2 + 5 + 1.5 + 0.5 + 0.5, distance: d), 0)  // back at start
+        XCTAssertEqual(AutoScroll.offset(at: 1.2 + 8.2 + 2.5, distance: d), 100, accuracy: 0.001)  // repeats
+        XCTAssertEqual(AutoScroll.offset(at: 10, distance: 0), 0)
     }
 }

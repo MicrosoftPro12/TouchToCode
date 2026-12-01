@@ -199,13 +199,36 @@ final class RemoteManager: ObservableObject {
     }
 
     func remove(_ m: RemoteMachine) {
-        perform(m) {
-            for tool in [HookInstaller.Tool.claude, .codex] {
-                if m.kind == .docker, Self.sharedWithMac(m, tool) { continue }
-                try Self.edit(m, Self.settingsPath(tool)) { HookInstaller.uninstall(from: $0, tool: tool) }
+        perform(m) { try Self.uninstall(m) }
+    }
+
+    /// Takes our hooks and ttc off the machine (blocking).
+    private static func uninstall(_ m: RemoteMachine) throws -> String {
+        for tool in [HookInstaller.Tool.claude, .codex] {
+            if m.kind == .docker, sharedWithMac(m, tool) { continue }
+            try edit(m, settingsPath(tool)) { HookInstaller.uninstall(from: $0, tool: tool) }
+        }
+        try check(run(m, "rm -f ~/.touchtocode/bin/ttc"), L("Removing ttc"))
+        return L("Removed the hooks and ttc from this machine.")
+    }
+
+    /// Clean Up: removes our hooks and ttc from every machine, then forgets the ones that worked.
+    /// `done` gets "name: reason" for each that failed (those stay in the list).
+    func removeAllAndForget(done: @escaping ([String]) -> Void) {
+        let list = machines
+        list.forEach { stopTunnel($0.id); busy.insert($0.id); notes[$0.id] = L("Working…") }
+        queue.async {
+            var removed: [String] = [], failed: [String] = []
+            for m in list {
+                do { _ = try Self.uninstall(m); removed.append(m.id) }
+                catch let f as Failure { failed.append("\(m.name): \(f.message)") }
+                catch { failed.append("\(m.name): \(error.localizedDescription)") }
             }
-            try Self.check(Self.run(m, "rm -f ~/.touchtocode/bin/ttc"), L("Removing ttc"))
-            return L("Removed the hooks and ttc from this machine.")
+            DispatchQueue.main.async {
+                list.forEach { self.busy.remove($0.id); self.notes[$0.id] = nil }
+                self.machines.removeAll { removed.contains($0.id) }
+                done(failed)
+            }
         }
     }
 

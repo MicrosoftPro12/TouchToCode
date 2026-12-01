@@ -14,7 +14,11 @@ final class DesktopModel: ObservableObject {
     @Published var ask: AskRequest?
     @Published var askCount = 0
     @Published var askArmed = false
-    @Published var bubble = false
+    /// What the window shows: the ✻ bubble, the "Asking…" banner, or everything.
+    enum Stage { case bubble, banner, full }
+    @Published var stage: Stage = .full
+    /// The screen corner the window is anchored at; it grows away from it.
+    @Published var corner: WindowCorner = .topRight
     @Published var verb: String?
     @Published var holdProgress: Double = 0
     /// The hold under way is for deny (shown in red) rather than approve.
@@ -23,6 +27,8 @@ final class DesktopModel: ObservableObject {
     var usageDisplay: UsageDisplay = .agent
     var cacheTTL: TimeInterval = CacheCountdown.defaultTTL
     var enhancedDisplay = false
+    /// How dark the glass is (0–0.8).
+    @Published var tint: Double = 0.3
     /// Tapping the detail shows the tool's full text for a few seconds.
     @Published var revealDetail = false
 
@@ -39,21 +45,43 @@ struct DesktopView: View {
     static let bubbleSize: CGFloat = 44
 
     var body: some View {
-        let radius: CGFloat = m.bubble ? 22 : 14
+        let radius: CGFloat = m.stage == .full ? 14 : 22
         // The controller sizes the window; the content stays pinned to the top-right corner (the
-        // window's anchor), so the window grows out of the bubble from there.
-        return glassSurface(ZStack(alignment: .topTrailing) {
-            if m.bubble {
+        // window's anchor), so the window grows out of the bubble from there. Both layers stay in
+        // the tree and cross-fade: a view removed with a transition is frozen where it was laid out
+        // (top-left based) and slides to the window's left edge while the window resizes.
+        let align = m.corner.alignment
+        return glassSurface(ZStack(alignment: align) {
+            full
+                .opacity(m.stage == .full ? 1 : 0)
+                .allowsHitTesting(m.stage == .full)
+                .accessibilityHidden(m.stage != .full)
+            AskBanner(m: m)
+                .opacity(m.stage == .banner ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(m.stage != .banner)
+            // The ✻ pulses gray → white like Codex's shimmer while it waits to open.
+            TimelineView(.animation) { _ in
                 Text(ClaudeIndicator.restingGlyph)
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
-                    .foregroundColor(.orange)
-                    .frame(width: Self.bubbleSize, height: Self.bubbleSize)
-            } else {
-                full.transition(.opacity)
+                    .foregroundColor(Self.rgb(Shimmer.color(intensity: Shimmer.pulse(elapsed: AppClock.elapsed))))
             }
+            .frame(width: Self.bubbleSize, height: Self.bubbleSize)
+            .opacity(m.stage == .bubble ? 1 : 0)
+            .allowsHitTesting(false)           // never cover the Next button underneath
+            .accessibilityHidden(m.stage != .bubble)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topTrailing), radius: radius)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: align), radius: radius)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Before macOS 26: the HUD material, darkened by the same Background setting (no shadows: the
+    /// material is already fairly opaque).
+    private func frosted<V: View, S: Shape>(_ content: V, _ shape: S) -> some View {
+        content
+            .background(Color.black.opacity(m.tint * 0.6))
+            .background(VisualEffectBackground())
+            .clipShape(shape)
     }
 
     /// Liquid Glass on macOS 26+ (needs the macOS 26 SDK, i.e. Xcode 26 / Swift 6.2); otherwise the
@@ -64,13 +92,16 @@ struct DesktopView: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            // Tinted dark: over light backgrounds plain glass turns light and white text disappears.
-            content.glassEffect(.regular.tint(Color.black.opacity(0.55)), in: shape)
+            // Tinted dark (Settings ▸ Desktop ▸ Background), and a soft shadow under the text and
+            // parts so white text stays readable when lighter glass sits over a bright window.
+            content
+                .shadow(color: .black.opacity(0.4), radius: 1.5, x: 0, y: 0.5)
+                .glassEffect(.regular.tint(Color.black.opacity(m.tint)), in: shape)
         } else {
-            content.background(VisualEffectBackground()).clipShape(shape)
+            frosted(content, shape)
         }
         #else
-        content.background(VisualEffectBackground()).clipShape(shape)
+        frosted(content, shape)
         #endif
     }
 
@@ -240,6 +271,10 @@ struct DesktopView: View {
         return text.font(mono)
     }
 
+    static func rgb(_ c: (r: Double, g: Double, b: Double)) -> Color {
+        Color(.sRGB, red: c.r / 255, green: c.g / 255, blue: c.b / 255)
+    }
+
     private func rgb(_ c: (r: Double, g: Double, b: Double)) -> Color {
         Color(.sRGB, red: c.r / 255, green: c.g / 255, blue: c.b / 255)
     }
@@ -251,6 +286,64 @@ struct DesktopView: View {
         .buttonStyle(.plain)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// Which screen corner the desktop window is anchored at (the one nearest to where it was
+/// dragged). It grows away from it: from the top-right, left then down; from the bottom-left,
+/// right then up.
+enum WindowCorner: Int {
+    case topRight, topLeft, bottomRight, bottomLeft
+    var right: Bool { self == .topRight || self == .bottomRight }
+    var top: Bool { self == .topRight || self == .topLeft }
+    var alignment: Alignment {
+        switch self {
+        case .topRight: return .topTrailing
+        case .topLeft: return .topLeading
+        case .bottomRight: return .bottomTrailing
+        case .bottomLeft: return .bottomLeading
+        }
+    }
+    /// That corner's point of `frame`.
+    func point(of f: NSRect) -> NSPoint { NSPoint(x: right ? f.maxX : f.minX, y: top ? f.maxY : f.minY) }
+    /// A frame of `size` whose corner is at `p`.
+    func frame(_ size: NSSize, at p: NSPoint) -> NSRect {
+        NSRect(x: right ? p.x - size.width : p.x, y: top ? p.y - size.height : p.y,
+               width: size.width, height: size.height)
+    }
+}
+
+/// The middle stage of the Fluent pop-up: "✻ Asking… on my-proj   💻 Claude · local", the
+/// asking text sweeping gray → white like Codex's shimmer.
+struct AskBanner: View {
+    @ObservedObject var m: DesktopModel
+    static let height: CGFloat = 44
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TimelineView(.animation) { _ in sweep }
+            if let p = m.page {
+                Text(verbatim: "\(p.badge.rawValue) \(p.title)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: Self.height)
+        .fixedSize()
+    }
+
+    private var label: String {
+        var s = "✻ " + (m.ask?.key.agent == .codex ? "Asking" : "Asking…")      // English, like the activity spot
+        if let name = m.page?.sessionName { s += " " + LF("on %@", name) }
+        return s
+    }
+
+    private var sweep: Text {
+        let chars = Array(label)
+        let levels = Shimmer.intensities(count: chars.count, elapsed: AppClock.elapsed)
+        return zip(chars, levels).reduce(Text("")) {
+            $0 + Text(String($1.0)).foregroundColor(DesktopView.rgb(Shimmer.color(intensity: $1.1)))
+        }
+        .font(.system(size: 14, weight: .bold, design: .monospaced))
     }
 }
 
@@ -285,9 +378,13 @@ final class DesktopPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         isReleasedWhenClosed = false
+        animationBehavior = .none          // the controller animates; no system zoom on order out
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// macOS keeps windows below the menu bar; Drop down and Notification start off-screen.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
@@ -312,12 +409,28 @@ final class DesktopController: NSObject, NSWindowDelegate {
     private var key: SourceKey?
     private var openBeforeAsk = false
     private var animating = false
-    private var opacity: CGFloat = 0.95
+    /// What the user sees or is about to see: true from open() until close() starts. The panel stays
+    /// visible during a fade-out, so panel.isVisible would still say open there.
+    private var shown = false
+    /// Bumped by every show/hide transition; completions of a superseded one do nothing. (An
+    /// NSAnimationContext completion also runs when its animation is interrupted.)
+    private var generation = 0
+    /// The window's alpha when shown. Always 1: a translucent window loses the glass blur; how see-
+    /// through it looks is the glass tint (DesktopModel.tint, Settings ▸ Desktop ▸ Background).
+    private let opacity: CGFloat = 1
+    /// How long the bubble stays before growing into the window (Settings ▸ Desktop).
+    private var bubbleHold: TimeInterval = 1
+    /// How the window appears for an ask while it's closed (Settings ▸ Desktop ▸ Pop-up style).
+    private var popupStyle: PopupStyle = .bubble
+    /// The style in effect: Reduce Motion (System Settings ▸ Accessibility) turns every one into a fade.
+    private var effectiveStyle: PopupStyle {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && popupStyle != .instant ? .fade : popupStyle
+    }
     private var claudeVerbs: [String] = TouchBarController.loadVerbs()
     private var shortcuts = DesktopShortcuts()
     private var holdStart: Date?
     private var holdTimer: Timer?
-    var isOpen: Bool { panel.isVisible }
+    var isOpen: Bool { shown }
 
     init(store: Store) {
         self.store = store
@@ -340,7 +453,9 @@ final class DesktopController: NSObject, NSWindowDelegate {
         model.usageDisplay = config.usageDisplay
         model.cacheTTL = config.claudeCacheMinutes * 60
         model.enhancedDisplay = config.enhancedDisplay
-        opacity = CGFloat(config.desktopOpacity)
+        model.tint = config.desktopTint
+        bubbleHold = config.bubbleHoldSeconds
+        popupStyle = config.popupStyle
         shortcuts = config.shortcuts
         updateHint()
         claudeVerbs = TouchBarController.loadVerbs()
@@ -353,52 +468,176 @@ final class DesktopController: NSObject, NSWindowDelegate {
     func toggle() { isOpen ? close() : open() }
 
     func open() {
-        guard !isOpen else { return }
-        refresh()
+        guard !shown else { return }
+        shown = true
+        generation += 1
+        let gen = generation
+        updateModel()
+        if panel.isVisible {
+            // Reopened during a fade-out (or a shrink into the bubble): turn it around from where it is.
+            animating = true
+            withAnimation(.easeInOut(duration: 0.2)) { model.stage = .full }
+            fade(to: opacity, duration: 0.2)
+            animateFrame(to: anchored(fitting()), duration: 0.2) { [weak self] in self?.finish(gen) }
+            return
+        }
+        animating = false
+        model.stage = .full
         place(size: fitting())
         panel.alphaValue = 0
         panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = opacity }
+        fade(to: opacity, duration: 0.2)
     }
 
     func close() {
-        guard isOpen else { return }
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 },
-                                             completionHandler: { [weak self] in self?.panel.orderOut(nil) })
+        guard shown else { return }
+        shown = false
+        generation += 1
+        let gen = generation
+        animating = false
+        fade(to: 0, duration: 0.2) { [weak self] in self?.hide(gen) }
     }
 
-    /// Closed window + ask: the starburst fades in on a circle, then grows into the window.
-    private func openWithBubble() {
+    /// Closed window + ask: appears in the chosen pop-up style.
+    private func openForAsk() {
+        shown = true
+        generation += 1
+        let gen = generation
         animating = true
-        let target = fitting()                       // measure the full window before it's a bubble
-        model.bubble = true
-        place(size: Self.bubble)
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; panel.animator().alphaValue = opacity }) { [weak self] in
-            guard let self else { return }
-            withAnimation(.easeInOut(duration: 0.3)) { self.model.bubble = false }
-            self.animate(to: target, duration: 0.3) {
-                self.animating = false
-                self.resize()                         // in case the content changed meanwhile
+        let target = fitting()                       // the full window (all stages stay in the view tree)
+        if panel.isVisible {
+            // Still fading, shrinking or sliding out: turn it around from where it is.
+            withAnimation(.easeInOut(duration: 0.3)) { model.stage = .full }
+            fade(to: opacity, duration: 0.2)
+            animateFrame(to: anchored(target), duration: 0.3) { [weak self] in self?.finish(gen) }
+            return
+        }
+        switch effectiveStyle {
+        case .bubble, .fluent:
+            // ✻ bubble → (Fluent: "Asking…" banner →) the whole window, each stage held a moment.
+            let fluent = effectiveStyle == .fluent
+            model.stage = .bubble
+            place(size: Self.bubble)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            fade(to: opacity, duration: 0.25) { [weak self] in
+                guard let self else { return }
+                self.after(self.bubbleHold, gen) {
+                    if fluent {
+                        withAnimation(.easeInOut(duration: 0.3)) { self.model.stage = .banner }
+                        self.animate(to: self.bannerSize(), duration: 0.3) {
+                            self.after(max(self.bubbleHold, 1), gen) { self.grow(gen) }
+                        }
+                    } else {
+                        self.grow(gen)
+                    }
+                }
             }
+        case .notification, .dropDown:
+            // Slides in from beyond the screen's right edge (or its top), like a notification banner.
+            model.stage = .full
+            let end = anchored(target)
+            panel.setFrame(offscreen(end, style: effectiveStyle), display: true)
+            panel.alphaValue = opacity
+            panel.orderFrontRegardless()
+            animateFrame(to: end, duration: 0.4, timing: CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)) {
+                [weak self] in self?.finish(gen)
+            }
+        case .fade:
+            model.stage = .full
+            place(size: target)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            fade(to: opacity, duration: 0.25) { [weak self] in self?.finish(gen) }
+        case .instant:
+            model.stage = .full
+            place(size: target)
+            panel.alphaValue = opacity
+            panel.orderFrontRegardless()
+            finish(gen)
+        }
+    }
+
+    /// The last step of Bubble and Fluent: everything, re-measured (content may have changed).
+    /// Bubble expands straight to it; Fluent unfolds from the banner (width, then height).
+    private func grow(_ gen: Int) {
+        guard gen == generation else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { model.stage = .full }
+        if effectiveStyle == .fluent {
+            unfold(to: fitting(), duration: 0.45) { [weak self] in self?.finish(gen) }
+        } else {
+            animate(to: fitting(), duration: 0.3) { [weak self] in self?.finish(gen) }
+        }
+    }
+
+    /// Runs `work` after `delay` unless a newer transition has started.
+    private func after(_ delay: TimeInterval, _ gen: Int, _ work: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, gen == self.generation else { return }
+            work()
         }
     }
 
     private static let bubble = NSSize(width: DesktopView.bubbleSize, height: DesktopView.bubbleSize)
 
+    /// The banner's own size (measured apart: in the window all stages share one view tree).
+    private func bannerSize() -> NSSize {
+        let h = NSHostingView(rootView: AskBanner(m: model).environment(\.colorScheme, .dark))
+        let s = h.fittingSize
+        return NSSize(width: max(s.width, 120), height: AskBanner.height)
+    }
+
     /// The reverse after the answer, when the window was closed before the ask.
-    private func closeToBubble() {
+    private func closeAfterAsk() {
+        shown = false
+        generation += 1
+        let gen = generation
         animating = true
-        withAnimation(.easeInOut(duration: 0.25)) { model.bubble = true }
-        animate(to: Self.bubble, duration: 0.25) { [weak self] in
-            guard let self else { return }
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; self.panel.animator().alphaValue = 0 }) {
-                self.panel.orderOut(nil)
-                self.model.bubble = false
-                self.animating = false
+        switch effectiveStyle {
+        case .bubble:
+            withAnimation(.easeInOut(duration: 0.25)) { model.stage = .bubble }
+            animate(to: Self.bubble, duration: 0.25) { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.fade(to: 0, duration: 0.2) { self.hide(gen) }
             }
+        case .fluent:
+            withAnimation(.easeInOut(duration: 0.2)) { model.stage = .banner }
+            unfold(to: bannerSize(), duration: 0.3) { [weak self] in
+                guard let self, gen == self.generation else { return }
+                withAnimation(.easeInOut(duration: 0.2)) { self.model.stage = .bubble }
+                self.animate(to: Self.bubble, duration: 0.2) {
+                    guard gen == self.generation else { return }
+                    self.fade(to: 0, duration: 0.2) { self.hide(gen) }
+                }
+            }
+        case .notification, .dropDown:
+            animateFrame(to: offscreen(panel.frame, style: effectiveStyle), duration: 0.3,
+                         timing: CAMediaTimingFunction(name: .easeIn)) { [weak self] in self?.hide(gen) }
+        case .fade:
+            fade(to: 0, duration: 0.2) { [weak self] in self?.hide(gen) }
+        case .instant:
+            hide(gen)
         }
+    }
+
+    /// End of a transition that leaves the window open (unless a newer transition took over).
+    private func finish(_ gen: Int) {
+        guard gen == generation else { return }
+        animating = false
+        resize()                                     // in case the content changed meanwhile
+    }
+
+    /// End of a transition that leaves the window closed (unless a newer one reopened it).
+    private func hide(_ gen: Int) {
+        guard gen == generation, !shown else { return }
+        panel.orderOut(nil)
+        model.stage = .full
+        animating = false
+    }
+
+    private func fade(to alpha: CGFloat, duration: TimeInterval, done: (() -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup({ $0.duration = duration; panel.animator().alphaValue = alpha },
+                                             completionHandler: done)
     }
 
     // MARK: Asks (shared with the Touch Bar, which owns the queue)
@@ -433,22 +672,28 @@ final class DesktopController: NSObject, NSWindowDelegate {
             if previous == nil {
                 openBeforeAsk = isOpen
                 refresh()
-                if isOpen { resize() } else { openWithBubble() }
+                if isOpen { resize() } else { openForAsk() }
                 return
             }
         }
-        refresh()
-        if current == nil, previous != nil {
-            if openBeforeAsk { resize() } else { closeToBubble() }
-        } else {
-            resize()
+        if current == nil, previous != nil, !openBeforeAsk, shown {
+            closeAfterAsk()                         // before refresh(), so it doesn't start a resize first
+            refresh()
+            return
         }
+        refresh()
+        resize()
     }
 
     // MARK: Content
 
     /// Call on store changes and once a second.
     func refresh() {
+        updateModel()
+        resize()
+    }
+
+    private func updateModel() {
         let sources = store.orderedSources
         if let k = key, store.sources[k] == nil { key = nil }
         if key == nil { key = sources.max { $0.lastSeen < $1.lastSeen }?.key }
@@ -462,7 +707,6 @@ final class DesktopController: NSObject, NSWindowDelegate {
         } else {
             model.page = nil
         }
-        if isOpen && !animating && !model.bubble { resize() }
     }
 
     private func leftTapped() {
@@ -470,7 +714,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
     }
 
     private func step(_ d: Int) {
-        let keys = store.order
+        let keys = store.pageOrder
         guard !keys.isEmpty else { return }
         let i = key.flatMap { keys.firstIndex(of: $0) } ?? 0
         key = keys[((i + d) % keys.count + keys.count) % keys.count]
@@ -523,8 +767,19 @@ final class DesktopController: NSObject, NSWindowDelegate {
         guard seconds > 0 else { answer(decision); return }
         model.holdingDeny = decision == .deny
         holdStart = Date()
+        let keyCode = (decision == .deny ? shortcuts.deny : shortcuts.approve)?.keyCode
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let start = self.holdStart else { return }
+            // Never rely on the release event alone: if it's lost, a hold would finish by itself.
+            // The key has to be physically down on every tick (a short grace for the first one).
+            if let keyCode, Date().timeIntervalSince(start) > 0.1,
+               !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) {
+                if ProcessInfo.processInfo.environment["TTC_DEBUG"] != nil {
+                    NSLog("TouchToCode: hold cancelled, key %d no longer down", keyCode)
+                }
+                self.cancelHold()
+                return
+            }
             let p = Date().timeIntervalSince(start) / seconds
             self.model.holdProgress = min(p, 1)
             if p >= 1 { self.answer(decision) }
@@ -563,27 +818,64 @@ final class DesktopController: NSObject, NSWindowDelegate {
         return NSSize(width: max(s.width, 200), height: max(s.height, 44))
     }
 
-    private var topRight: NSPoint {
-        if let a = UserDefaults.standard.array(forKey: Self.positionKey) as? [Double], a.count == 2 {
-            return NSPoint(x: a[0], y: a[1])
+    /// The saved anchor: a point and the corner it belongs to. Older saves were just the top-right.
+    private var anchor: (point: NSPoint, corner: WindowCorner) {
+        if let a = UserDefaults.standard.array(forKey: Self.positionKey) as? [Double], a.count >= 2 {
+            let corner = a.count >= 3 ? WindowCorner(rawValue: Int(a[2])) ?? .topRight : .topRight
+            return (NSPoint(x: a[0], y: a[1]), corner)
         }
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return NSPoint(x: screen.maxX - 16, y: screen.maxY - 16)
+        return (NSPoint(x: screen.maxX - 16, y: screen.maxY - 16), .topRight)
     }
 
     static func resetPosition() { UserDefaults.standard.removeObject(forKey: positionKey) }
 
     private func place(size: NSSize) {
-        let tr = topRight
-        panel.setFrame(NSRect(x: tr.x - size.width, y: tr.y - size.height, width: size.width, height: size.height), display: true)
+        panel.setFrame(anchored(size), display: true)
     }
 
-    private func resize() { animate(to: fitting(), duration: 0.22) }
+    private func resize() {
+        guard shown, !animating else { return }
+        animate(to: fitting(), duration: 0.22)
+    }
+
+    /// A frame of `size` with its anchor corner at the saved point.
+    private func anchored(_ size: NSSize) -> NSRect {
+        let a = anchor
+        model.corner = a.corner
+        return a.corner.frame(size, at: a.point)
+    }
+
+    /// `frame` moved just past the nearest screen edge: sideways for Notification (right or left,
+    /// by the corner), up or down for Drop down (the top or bottom edge).
+    private func offscreen(_ frame: NSRect, style: PopupStyle) -> NSRect {
+        let a = anchor
+        let screen = (NSScreen.screens.first { $0.frame.contains(a.point) } ?? NSScreen.main)?.frame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var f = frame
+        if style == .dropDown {
+            f.origin.y = a.corner.top ? screen.maxY + 8 : screen.minY - f.height - 8
+        } else {
+            f.origin.x = a.corner.right ? screen.maxX + 8 : screen.minX - f.width - 8
+        }
+        return f
+    }
+
+    private func animateFrame(to target: NSRect, duration: TimeInterval,
+                              timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut),
+                              done: (() -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = timing
+            panel.animator().setFrame(target, display: true)
+        }, completionHandler: done)
+    }
 
     private func animate(to size: NSSize, duration: TimeInterval, done: (() -> Void)? = nil) {
         let f = panel.frame
         guard abs(f.width - size.width) > 0.5 || abs(f.height - size.height) > 0.5 else { done?(); return }
-        let target = NSRect(x: f.maxX - size.width, y: f.maxY - size.height, width: size.width, height: size.height)
+        let c = model.corner
+        let target = c.frame(size, at: c.point(of: f))          // the anchor corner stays put
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -592,8 +884,26 @@ final class DesktopController: NSObject, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        guard !animating, isOpen else { return }
-        UserDefaults.standard.set([Double(panel.frame.maxX), Double(panel.frame.maxY)], forKey: Self.positionKey)
+        guard !animating, shown, panel.isVisible else { return }
+        // Anchor at the screen corner nearest to where it was dragged.
+        let f = panel.frame
+        let screen = (panel.screen ?? NSScreen.main)?.visibleFrame ?? f
+        let right = f.midX >= screen.midX, top = f.midY >= screen.midY
+        let corner: WindowCorner = top ? (right ? .topRight : .topLeft) : (right ? .bottomRight : .bottomLeft)
+        model.corner = corner
+        let p = corner.point(of: f)
+        UserDefaults.standard.set([Double(p.x), Double(p.y), Double(corner.rawValue)], forKey: Self.positionKey)
+    }
+
+    /// Grows (width, then height) or shrinks (height, then width) in two steps, like a sheet
+    /// unfolding from the anchor corner.
+    private func unfold(to size: NSSize, duration: TimeInterval, done: (() -> Void)? = nil) {
+        let f = panel.frame
+        let growing = size.width * size.height >= f.width * f.height
+        let mid = growing ? NSSize(width: size.width, height: f.height) : NSSize(width: f.width, height: size.height)
+        animate(to: mid, duration: duration / 2) { [weak self] in
+            self?.animate(to: size, duration: duration / 2, done: done)
+        }
     }
 
     /// Development: renders the window to a PNG, and writes its window number next to it

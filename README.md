@@ -79,7 +79,12 @@ translucent panel (Liquid Glass on macOS 26+), top-right by default:
   The hold is what keeps typing elsewhere from answering: a quick Return, or vim's Esc before `:wq`,
   does nothing. Each has its own hold time (approve: instant / 3 / 5 s, deny: instant / 1 / 2 / 3 s);
   an action set to instant is a single press and only works with the window focused.
-- Settings ▸ Desktop: opacity, shortcuts, hold times, reset position.
+- **Pop-up style** for asks while the window is closed: Bubble (✻ grows into the window), Fluent
+  (✻, then an "Asking…" banner, then the window), Notification and Drop down (slide in from the
+  nearest screen edge), Fade, Instant. The window grows away from the screen corner you drag it
+  to (top-right: left, then down). Reduce Motion makes every style a fade.
+- Settings ▸ Desktop: background (how dark the glass is), pop-up style, how long the bubble
+  stays, shortcuts, hold times, reset position.
 
 ## Releases
 
@@ -106,8 +111,13 @@ Menu bar item ▸ **Settings…** (⌘,), so nothing needs editing by hand:
   and Codex's `.codex/hooks.json`, both added to the repo's `.git/info/exclude`. Your own hooks
   stay, an existing Claude status line keeps working (chained), and each file is backed up once
   (`.ttc-backup`). Also: install `ttc` (the app carries its own copy) and copy setup snippets.
-- **Remote:** [SSH machines and Docker containers](#remote-machines-and-docker).
+- **Devices:** every place the app has seen reports from: give it a display name, change the page
+  order, hide it, or forget it.
+- **Remote:** [SSH machines and Docker containers](#remote-machines-and-docker), with Edit for a
+  machine's name, port or container address.
 - **Connection:** port and token (restart to apply).
+- **Clean Up:** remove what TouchToCode added: hooks (everywhere and in projects), remote machines,
+  `ttc`, backups and its own data, one at a time or everything at once. Files go to the Trash.
 
 Changes are saved to `~/.touchtocode/config.json` and apply at once.
 
@@ -195,7 +205,8 @@ the bar opens with the request:
 ```
 
 - Buttons ignore taps for 0.7 s after appearing, so a keystroke near the bar can't answer.
-- A long command scrolls sideways (swipe it); the buttons always stay on the bar.
+- A long command scrolls by itself (to the end and back) or with a swipe; who's asking and the
+  buttons stay put.
 - **Terminal**, no tap within 20 s (`TTC_ASK_TIMEOUT`), or the app not running: the tool shows
   its own prompt as usual. Several asks queue one at a time.
 - It uses the `PermissionRequest` hook in both tools (in the Copy Setup snippets), which runs
