@@ -60,9 +60,9 @@ struct DesktopView: View {
                 .opacity(m.stage == .banner ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(m.stage != .banner)
-            // The ✻ pulses gray → white like Codex's shimmer while it waits to open.
+            // The starburst turns like Claude's spinner and pulses gray → white like Codex's shimmer.
             TimelineView(.animation) { _ in
-                Text(ClaudeIndicator.restingGlyph)
+                Text(ClaudeIndicator.glyph(elapsed: AppClock.elapsed))
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
                     .foregroundColor(Self.rgb(Shimmer.color(intensity: Shimmer.pulse(elapsed: AppClock.elapsed))))
             }
@@ -334,7 +334,8 @@ struct AskBanner: View {
     }
 
     private var label: String {
-        var s = "✻ " + (m.ask?.key.agent == .codex ? "Asking" : "Asking…")      // English, like the activity spot
+        // The starburst turns like the bubble's; English, like the activity spot.
+        var s = ClaudeIndicator.glyph(elapsed: AppClock.elapsed) + " " + (m.ask?.key.agent == .codex ? "Asking" : "Asking…")
         if let name = m.page?.sessionName { s += " " + LF("on %@", name) }
         return s
     }
